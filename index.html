@@ -1092,7 +1092,149 @@ input[type="number"] { width: 90px; }
   const desc = (el, local, ns = WNS) => el ? [...el.getElementsByTagNameNS(ns, local)] : [];
   const wAttr = (el, name) => el ? el.getAttributeNS(WNS, name) || el.getAttribute('w:' + name) : null;
 
-  function prepareDocxXml(xml) {
+  // ---------- Word diagrams (boxes, arrows, braces and lines drawn in Word) ----------
+  // The reader cannot draw Word shapes. Rows of a table (or body paragraphs) that hold several shapes and no
+  // text of their own are a diagram: the shapes are read here (position, size, geometry, colours, lines,
+  // arrowheads, rotation, groups, the text in each box) and drawn into one picture after the reader has laid
+  // out the page, at the exact places Word puts them.
+  let docxDiagramInfo = null;
+  const DG_A = '⟦CLAUDE-DGA:', DG_U = '⟦CLAUDE-DGU:', DG_T = '⟦CLAUDE-DGT:', DG_TE = '⟦CLAUDE-DGT-END⟧';
+  const chl = (el, name) => el ? [...el.children].find((c) => c.localName === name) || null : null;
+  const isShapeAnchor = (a) => [...a.getElementsByTagName('*')].some((e) => e.localName === 'wsp' || e.localName === 'wgp');
+  const hexOf = (rgb) => rgb.map((v) => v.toString(16).padStart(2, '0')).join('');
+  function readXfrm(x) {
+    if (!x) return null;
+    const n = (el, a) => el ? +el.getAttribute(a) || 0 : 0;
+    const off = chl(x, 'off'), ext = chl(x, 'ext'), cho = chl(x, 'chOff'), che = chl(x, 'chExt');
+    return { x: n(off, 'x'), y: n(off, 'y'), w: n(ext, 'cx'), h: n(ext, 'cy'), cx: n(cho, 'x'), cy: n(cho, 'y'), cw: n(che, 'cx'), ch: n(che, 'cy'),
+      rot: (+x.getAttribute('rot') || 0) / 60000, flipH: x.getAttribute('flipH') === '1', flipV: x.getAttribute('flipV') === '1' };
+  }
+  function extractDiagrams(xml, theme, lnW) {
+    const doc = xml.documentElement;
+    const W = (l) => xml.createElementNS(WNS, 'w:' + l);
+    const ownText = (el) => desc(el, 't').some((t) => !t.parentNode.closest('txbxContent') && t.textContent.trim());
+    const shapeAnchors = (el) => desc(el, 'anchor', WPNS).filter((a) => !a.parentNode.closest('txbxContent') && isShapeAnchor(a));
+    const regions = [];
+    const scan = (units) => {
+      let run = [];
+      const flush = () => { if (run.reduce((s, u) => s + shapeAnchors(u).length, 0) >= 3) regions.push(run); run = []; };
+      for (const u of units) { if (u.localName === 'tr' || u.localName === 'p') { if (ownText(u)) flush(); else run.push(u); } else flush(); }
+      flush();
+    };
+    for (const tbl of desc(doc, 'tbl')) {
+      if (tbl.parentNode.closest('txbxContent') || regions.some((r) => r.some((u) => u.contains(tbl)))) continue;
+      scan(kids(tbl, 'tr'));
+    }
+    const body = kid(doc, 'body');
+    if (body) scan([...body.children]);
+    if (!regions.length) return null;
+    const col = (e) => { const c = e && drawingColour(e, theme); return c ? '#' + hexOf(c) : null; };
+    const alpha = (e) => { const a = e && chl(e, 'alpha'); return a ? +a.getAttribute('val') / 100000 : 1; };
+    const fillCol = (f) => {
+      if (!f) return undefined;
+      if (f.localName === 'noFill') return null;
+      if (f.localName === 'solidFill') return f.firstElementChild ? { c: col(f.firstElementChild), a: alpha(f.firstElementChild) } : null;
+      if (f.localName === 'gradFill') { const gs = desc(f, 'gs', ANS)[0]; return gs && gs.firstElementChild ? { c: col(gs.firstElementChild), a: alpha(gs.firstElementChild) } : null; }
+      if (f.localName === 'pattFill') { const fg = chl(f, 'fgClr'); return fg && fg.firstElementChild ? { c: col(fg.firstElementChild), a: 1 } : null; }
+      return undefined;
+    };
+    const tbs = [];
+    const wspSpec = (c, box, x) => {
+      const spPr = chl(c, 'spPr'), style = chl(c, 'style'), bodyPr = chl(c, 'bodyPr');
+      const pg = chl(spPr, 'prstGeom'), cg = chl(spPr, 'custGeom');
+      const prst = pg ? pg.getAttribute('prst') : cg ? 'cust' : 'rect';
+      const adj = {};
+      for (const gd of desc(chl(pg || cg, 'avLst'), 'gd', ANS)) { const m = /val\s+(-?\d+)/.exec(gd.getAttribute('fmla') || ''); if (m) adj[gd.getAttribute('name')] = +m[1]; }
+      let cust = null;
+      if (cg) {
+        cust = [];
+        for (const path of desc(chl(cg, 'pathLst'), 'path', ANS)) {
+          const cmds = [];
+          for (const cm of path.children) {
+            const pts = [...cm.getElementsByTagNameNS(ANS, 'pt')].map((p) => [+p.getAttribute('x'), +p.getAttribute('y')]);
+            if (cm.localName === 'arcTo') cmds.push(['arc', +cm.getAttribute('wR'), +cm.getAttribute('hR'), +cm.getAttribute('stAng') / 60000, +cm.getAttribute('swAng') / 60000]);
+            else cmds.push([cm.localName, ...pts.flat()]);
+          }
+          cust.push({ w: +path.getAttribute('w') || 0, h: +path.getAttribute('h') || 0, fill: path.getAttribute('fill') !== 'none', stroke: path.getAttribute('stroke') !== '0' && path.getAttribute('stroke') !== 'false', cmds });
+        }
+        if (cust.some((p) => p.cmds.some((cm) => cm.slice(1).some((v) => !isFinite(v))))) cust = null;
+      }
+      const ref = (n) => { const r = chl(style, n); return r && +r.getAttribute('idx') > 0 && r.firstElementChild ? r : null; };
+      let fill = undefined;
+      for (const f of spPr ? spPr.children : []) { const v = fillCol(f); if (v !== undefined) { fill = v; break; } }
+      if (fill === undefined) { const r = ref('fillRef'); fill = r ? { c: col(r.firstElementChild), a: alpha(r.firstElementChild) } : null; }
+      const ln = chl(spPr, 'ln'); let stroke = undefined;
+      if (ln) for (const f of ln.children) { const v = fillCol(f); if (v !== undefined) { stroke = v; break; } }
+      const lr = ref('lnRef');
+      if (stroke === undefined) stroke = lr ? { c: col(lr.firstElementChild), a: alpha(lr.firstElementChild) } : null;
+      const sw = ln && ln.getAttribute('w') ? +ln.getAttribute('w') : lr ? (lnW[+lr.getAttribute('idx') - 1] || 9525) : 9525;
+      const dashEl = chl(ln, 'prstDash');
+      const end = (n) => { const e = chl(ln, n); const t = e && e.getAttribute('type'); return t && t !== 'none' ? { type: t, w: e.getAttribute('w') || 'med', len: e.getAttribute('len') || 'med' } : null; };
+      let text = null;
+      const content = chl(chl(c, 'txbx'), 'txbxContent');
+      if (content && desc(content, 't').some((t) => t.textContent.trim())) {
+        const blocks = [...content.children].filter((b) => b.localName === 'p' || b.localName === 'tbl').map((b) => b.cloneNode(true));
+        // The shape's style sets the text colour for runs that set none.
+        const fr = chl(style, 'fontRef'); const fc = fr && fr.firstElementChild ? col(fr.firstElementChild) : null;
+        if (fc) for (const b of blocks) for (const r of [...desc(b, 'r'), ...desc(b, 'pPr').map((p) => p)]) {
+          let rPr = kid(r, 'rPr'); if (!rPr) { rPr = W('rPr'); r.insertBefore(rPr, r.firstChild); }
+          if (!kid(rPr, 'color')) { const ce = W('color'); ce.setAttributeNS(WNS, 'w:val', fc.slice(1)); rPr.appendChild(ce); }
+        }
+        const ins = (a, d) => bodyPr && bodyPr.getAttribute(a) !== null ? +bodyPr.getAttribute(a) : d;
+        text = { id: tbs.length, l: ins('lIns', 91440), t: ins('tIns', 45720), r: ins('rIns', 91440), b: ins('bIns', 45720), anchor: (bodyPr && bodyPr.getAttribute('anchor')) || 't' };
+        tbs.push(blocks);
+      }
+      return { kind: 'shape', box, prst, adj, cust, fill, stroke, sw, dash: dashEl ? dashEl.getAttribute('val') : null, head: end('headEnd'), tail: end('tailEnd'),
+        rot: x ? x.rot : 0, flipH: x ? x.flipH : false, flipV: x ? x.flipV : false, text };
+    };
+    const groupSpec = (g, box, x) => {
+      const gx = readXfrm(chl(chl(g, 'grpSpPr'), 'xfrm')) || { cx: 0, cy: 0, cw: 0, ch: 0 };
+      const sx = gx.cw ? box.w / gx.cw : 1, sy = gx.ch ? box.h / gx.ch : 1;
+      const map = (cx) => ({ x: box.x + (cx.x - gx.cx) * sx, y: box.y + (cx.y - gx.cy) * sy, w: cx.w * sx, h: cx.h * sy });
+      const children = [];
+      for (const c of g.children) {
+        if (c.localName === 'wsp') { const cx = readXfrm(chl(chl(c, 'spPr'), 'xfrm')); if (cx) children.push(wspSpec(c, map(cx), cx)); }
+        else if (c.localName === 'grpSp') { const cx = readXfrm(chl(chl(c, 'grpSpPr'), 'xfrm')); if (cx) children.push(groupSpec(c, map(cx), cx)); }
+      }
+      return { kind: 'group', box, children, rot: x ? x.rot : 0, flipH: x ? x.flipH : false, flipV: x ? x.flipV : false };
+    };
+    const anchors = [];
+    regions.forEach((units, ri) => {
+      for (const u of units) for (const a of shapeAnchors(u)) {
+        const ext = kid(a, 'extent', WPNS); const box = { x: 0, y: 0, w: +ext.getAttribute('cx') || 0, h: +ext.getAttribute('cy') || 0 };
+        const pos = (n) => { const p = kid(a, n, WPNS); if (!p) return { rel: 'column', off: 0, align: null }; const o = kid(p, 'posOffset', WPNS), al = kid(p, 'align', WPNS); return { rel: p.getAttribute('relativeFrom') || 'column', off: o ? +o.textContent : 0, align: al ? al.textContent : null }; };
+        const gd = desc(a, 'graphicData', ANS)[0];
+        const root = gd && [...gd.children].find((e) => e.localName === 'wsp' || e.localName === 'wgp');
+        let spec = null;
+        if (root && root.localName === 'wsp') spec = wspSpec(root, box, readXfrm(chl(chl(root, 'spPr'), 'xfrm')));
+        else if (root) spec = groupSpec(root, box, readXfrm(chl(chl(root, 'grpSpPr'), 'xfrm')));
+        const host = a.closest('p');
+        if (spec && host) anchors.push({ region: ri, host, h: pos('positionH'), v: pos('positionV'), z: +a.getAttribute('relativeHeight') || 0, spec });
+        // The shape leaves the text: it is drawn in the picture.
+        const r = a.closest('r'); const obj = a.closest('AlternateContent') || a.closest('drawing');
+        if (obj) obj.remove();
+        if (r && ![...r.children].some((c) => c.localName !== 'rPr')) r.remove();
+      }
+    });
+    return { regions, anchors, tbs };
+  }
+  // Marks where each diagram's rows, shapes and box texts are, for the reader's output (after prepareDocxXml).
+  function markDiagrams(xml, dg) {
+    const W = (l) => xml.createElementNS(WNS, 'w:' + l);
+    const marker = (text) => { const r = W('r'), rp = W('rPr'), sz = W('sz'), t = W('t'); sz.setAttributeNS(WNS, 'w:val', '2'); rp.appendChild(sz); r.appendChild(rp); t.textContent = text; r.appendChild(t); return r; };
+    dg.anchors.forEach((a, i) => a.host.appendChild(marker(DG_A + i + '⟧')));
+    dg.regions.forEach((units, ri) => { for (const u of units) { const p = u.localName === 'p' ? u : desc(u, 'p')[0]; if (p) p.appendChild(marker(DG_U + ri + '⟧')); } });
+    for (const a of dg.anchors) delete a.host;
+    dg.regions = dg.regions.map((units) => ({ rows: units[0].localName === 'tr' }));
+  }
+  function appendDiagramTexts(xml, dg) {
+    const W = (l) => xml.createElementNS(WNS, 'w:' + l);
+    const body = kid(xml.documentElement, 'body'); const sect = kid(body, 'sectPr');
+    const mp = (text) => { const p = W('p'), r = W('r'), t = W('t'); t.textContent = text; r.appendChild(t); p.appendChild(r); return p; };
+    dg.tbs.forEach((blocks, i) => { body.insertBefore(mp(DG_T + i + '⟧'), sect); for (const b of blocks) body.insertBefore(b, sect); body.insertBefore(mp(DG_TE), sect); });
+    dg.tbs = dg.tbs.length;
+  }
+  function prepareDocxXml(xml, theme, lnW) {
     const doc = xml.documentElement;
     const W = (local) => xml.createElementNS(WNS, 'w:' + local);
     // Rows with an exact height of under 4 pt: Word shows nothing of them, so drop them.
@@ -1103,6 +1245,8 @@ input[type="number"] { width: 90px; }
         if (tbl && !kids(tbl, 'tr').length) { const cell = tbl.parentNode; tbl.remove(); if (cell && cell.localName === 'tc' && !kids(cell, 'p').length) cell.appendChild(W('p')); }
       }
     }
+    let dg = null;
+    try { dg = extractDiagrams(xml, theme || {}, lnW || []); } catch (e) { console.error('Diagram reading error:', e); dg = null; }
     // Section text width (twips), for deciding whether a floating object sits on the right.
     const sect = desc(doc, 'sectPr').pop();
     const pgW = +wAttr(kid(sect, 'pgSz'), 'w') || 11906, pgMar = kid(sect, 'pgMar');
@@ -1173,6 +1317,7 @@ input[type="number"] { width: 90px; }
     }
     // Leftover old-style pictures/shapes that only draw lines or boxes are dropped (they show as empty space).
     for (const pict of desc(doc, 'pict')) if (!desc(pict, 'imagedata', 'urn:schemas-microsoft-com:vml').length && !desc(pict, 'txbxContent').length) { const r = pict.closest('r'); if (r) r.remove(); }
+    if (dg) appendDiagramTexts(xml, dg);
     // Empty paragraphs: give them a run with the paragraph mark's size, so the empty line keeps Word's height.
     for (const p of desc(doc, 'p')) {
       if (desc(p, 't').length || desc(p, 'drawing').length || desc(p, 'br').length || desc(p, 'pict').length) continue;
@@ -1180,6 +1325,8 @@ input[type="number"] { width: 90px; }
       const r = W('r'); if (mark) { const rp = W('rPr'); for (const c of [...mark.children]) if (!/^(ins|del|moveFrom|moveTo|rPrChange)$/.test(c.localName)) rp.appendChild(c.cloneNode(true)); r.appendChild(rp); }
       const t = W('t'); t.setAttribute('xml:space', 'preserve'); t.textContent = ' '; r.appendChild(t); p.appendChild(r);
     }
+    if (dg) { markDiagrams(xml, dg); dg.marL = (+wAttr(pgMar, 'left') || 1440) / 15; }
+    docxDiagramInfo = dg;
   }
   // DrawingML colours (theme colours with shade/tint/saturation changes), as Word computes them.
   function themeColours(xml) {
@@ -1261,7 +1408,10 @@ input[type="number"] { width: 90px; }
     const styles = await read('word/styles.xml');
     let defStyle = null;
     if (styles) for (const s of desc(styles.documentElement, 'style')) if (wAttr(s, 'type') === 'paragraph' && (wAttr(s, 'default') === '1' || wAttr(s, 'default') === 'true')) defStyle = wAttr(s, 'styleId');
-    const theme = themeColours(await read('word/theme/theme1.xml'));
+    const themeXml = await read('word/theme/theme1.xml');
+    const theme = themeColours(themeXml);
+    const lnW = themeXml ? desc(themeXml.getElementsByTagNameNS(ANS, 'lnStyleLst')[0], 'ln', ANS).map((l) => +l.getAttribute('w') || 9525) : [];
+    docxDiagramInfo = null;
     // Character spacing (w:spacing) and text width (w:w) on runs: the reader ignores them, so each
     // combination gets its own character style (based on the run's own style), read back from its name.
     const combos = new Map(); const origIdx = new Map();
@@ -1296,7 +1446,7 @@ input[type="number"] { width: 90px; }
           const ps = xml.createElementNS(WNS, 'w:pStyle'); ps.setAttributeNS(WNS, 'w:val', defStyle); pPr.insertBefore(ps, pPr.firstChild);
         }
       }
-      if (name === 'word/document.xml') { prepareDocxXml(xml); try { await recolourDuotone(zip, xml, theme); } catch (e) { /* keep the picture as it is */ } }
+      if (name === 'word/document.xml') { prepareDocxXml(xml, theme, lnW); try { await recolourDuotone(zip, xml, theme); } catch (e) { /* keep the picture as it is */ } }
       if (/document|header|footer/.test(name)) markRunSpacing(xml);
       if (name === 'word/styles.xml') {
         const rootEl = xml.documentElement;
@@ -1320,6 +1470,205 @@ input[type="number"] { width: 90px; }
   };
   const toPt = (px) => (Math.round(parseFloat(px) * 0.75 * 10) / 10) + 'pt';
 
+  // Draws the diagrams read by extractDiagrams into pictures, at the places the reader laid out.
+  function dgGeom(prst, w, h, adj, cust) {
+    const ss = Math.min(w, h), A = (n, dv) => (adj[n] !== undefined ? adj[n] : dv), f = (v) => Math.round(v * 100) / 100;
+    const P = (x, y) => f(x) + ' ' + f(y);
+    const ellPt = (cx, cy, rx, ry, deg) => { const a = deg * Math.PI / 180; const t = Math.atan2(rx * Math.sin(a), ry * Math.cos(a)); return [cx + rx * Math.cos(t), cy + ry * Math.sin(t), t]; };
+    const line = (d, x0, y0, x1, y1) => { const l = Math.hypot(x1 - x0, y1 - y0) || 1; return { d, open: true, start: { x: x0, y: y0, ux: (x0 - x1) / l, uy: (y0 - y1) / l }, end: { x: x1, y: y1, ux: (x1 - x0) / l, uy: (y1 - y0) / l } }; };
+    switch (prst) {
+      case 'roundRect': case 'flowChartAlternateProcess': {
+        const r = Math.min(ss * A('adj', 16667) / 100000, w / 2, h / 2);
+        return { d: 'M' + P(r, 0) + 'H' + f(w - r) + 'A' + P(r, r) + ' 0 0 1 ' + P(w, r) + 'V' + f(h - r) + 'A' + P(r, r) + ' 0 0 1 ' + P(w - r, h) + 'H' + f(r) + 'A' + P(r, r) + ' 0 0 1 ' + P(0, h - r) + 'V' + f(r) + 'A' + P(r, r) + ' 0 0 1 ' + P(r, 0) + 'Z' };
+      }
+      case 'flowChartTerminator': return dgGeom('roundRect', w, h, { adj: 50000 });
+      case 'ellipse': case 'flowChartConnector': return { d: 'M' + P(0, h / 2) + 'A' + P(w / 2, h / 2) + ' 0 1 1 ' + P(w, h / 2) + 'A' + P(w / 2, h / 2) + ' 0 1 1 ' + P(0, h / 2) + 'Z' };
+      case 'diamond': case 'flowChartDecision': return { d: 'M' + P(w / 2, 0) + 'L' + P(w, h / 2) + 'L' + P(w / 2, h) + 'L' + P(0, h / 2) + 'Z' };
+      case 'triangle': { const x = w * A('adj', 50000) / 100000; return { d: 'M' + P(x, 0) + 'L' + P(w, h) + 'L' + P(0, h) + 'Z' }; }
+      case 'parallelogram': case 'flowChartInputOutput': { const x = Math.min(ss * A('adj', 25000) / 100000, w); return { d: 'M' + P(x, 0) + 'H' + f(w) + 'L' + P(w - x, h) + 'H0Z' }; }
+      case 'hexagon': { const x = ss * A('adj', 25000) / 100000; return { d: 'M' + P(0, h / 2) + 'L' + P(x, 0) + 'H' + f(w - x) + 'L' + P(w, h / 2) + 'L' + P(w - x, h) + 'H' + f(x) + 'Z' }; }
+      case 'downArrow': case 'upArrow': case 'rightArrow': case 'leftArrow': {
+        const vert = prst === 'downArrow' || prst === 'upArrow';
+        const L = vert ? h : w, T = vert ? w : h; // length along the arrow, thickness across it
+        const a1 = Math.min(100000, Math.max(0, A('adj1', 50000))), a2 = Math.min(A('adj2', 50000), 100000 * L / ss);
+        const head = ss * a2 / 100000, half = T * a1 / 200000, c = T / 2;
+        // Along-axis coordinates for an arrow pointing to +L.
+        const pts = [[0, c - half], [L - head, c - half], [L - head, 0], [L, c], [L - head, T], [L - head, c + half], [0, c + half]];
+        const map = ([a, b]) => prst === 'rightArrow' ? [a, b] : prst === 'leftArrow' ? [w - a, b] : prst === 'downArrow' ? [b, a] : [b, h - a];
+        return { d: 'M' + pts.map(map).map(([x, y]) => P(x, y)).join('L') + 'Z' };
+      }
+      case 'leftBrace': case 'rightBrace': case 'leftBracket': case 'rightBracket': {
+        const brace = /Brace/.test(prst);
+        let d;
+        if (brace) {
+          const a2 = Math.min(100000, Math.max(0, A('adj2', 50000))), q3 = Math.min(100000 - a2, a2) / 2;
+          const a1 = Math.min(Math.max(0, A('adj1', 8333)), q3 * h / ss);
+          const y1 = ss * a1 / 100000, y3 = h * a2 / 100000, rx = w / 2;
+          d = 'M' + P(w, h) + 'A' + P(rx, y1) + ' 0 0 1 ' + P(w / 2, h - y1) + 'L' + P(w / 2, y3 + y1) + 'A' + P(rx, y1) + ' 0 0 0 ' + P(0, y3) +
+            'A' + P(rx, y1) + ' 0 0 0 ' + P(w / 2, y3 - y1) + 'L' + P(w / 2, y1) + 'A' + P(rx, y1) + ' 0 0 1 ' + P(w, 0);
+        } else {
+          const y1 = Math.min(ss * A('adj', 8333) / 100000, h / 2);
+          d = 'M' + P(w, h) + 'A' + P(w, y1) + ' 0 0 1 ' + P(0, h - y1) + 'L' + P(0, y1) + 'A' + P(w, y1) + ' 0 0 1 ' + P(w, 0);
+        }
+        return { d, open: true, tf: /^right/.test(prst) ? 'matrix(-1 0 0 1 ' + f(w) + ' 0)' : '' };
+      }
+      case 'arc': {
+        const st = A('adj1', 16200000) / 60000, en = A('adj2', 0) / 60000;
+        let sw = en - st; while (sw <= 0) sw += 360;
+        const rx = w / 2, ry = h / 2;
+        const [x0, y0, t0] = ellPt(rx, ry, rx, ry, st), [x1, y1, t1] = ellPt(rx, ry, rx, ry, st + sw);
+        const tan = (t) => { const dx = -rx * Math.sin(t), dy = ry * Math.cos(t), l = Math.hypot(dx, dy) || 1; return [dx / l, dy / l]; };
+        const [sx, sy] = tan(t0), [ex, ey] = tan(t1);
+        return { d: 'M' + P(x0, y0) + 'A' + P(rx, ry) + ' 0 ' + (sw > 180 ? 1 : 0) + ' 1 ' + P(x1, y1), open: true, start: { x: x0, y: y0, ux: -sx, uy: -sy }, end: { x: x1, y: y1, ux: ex, uy: ey } };
+      }
+      case 'line': case 'straightConnector1': case 'straightConnector2': return line('M0 0L' + P(w, h), 0, 0, w, h);
+      case 'bentConnector2': return { ...line('M0 0H' + f(w) + 'V' + f(h), 0, 0, w, h), start: { x: 0, y: 0, ux: -1, uy: 0 }, end: { x: w, y: h, ux: 0, uy: 1 } };
+      case 'bentConnector3': { const x = w * A('adj1', 50000) / 100000; return { ...line('M0 0H' + f(x) + 'V' + f(h) + 'H' + f(w), 0, 0, w, h), start: { x: 0, y: 0, ux: -1, uy: 0 }, end: { x: w, y: h, ux: 1, uy: 0 } }; }
+      case 'cust': {
+        if (!cust || !cust.length) break;
+        const out = [];
+        for (const pth of cust) {
+          const kx = pth.w ? w / pth.w : 1, ky = pth.h ? h / pth.h : 1; let cx = 0, cy = 0; const s = [];
+          for (const cm of pth.cmds) {
+            const v = cm.slice(1);
+            if (cm[0] === 'moveTo') { cx = v[0] * kx; cy = v[1] * ky; s.push('M' + P(cx, cy)); }
+            else if (cm[0] === 'lnTo') { cx = v[0] * kx; cy = v[1] * ky; s.push('L' + P(cx, cy)); }
+            else if (cm[0] === 'cubicBezTo') { s.push('C' + P(v[0] * kx, v[1] * ky) + ' ' + P(v[2] * kx, v[3] * ky) + ' ' + P(v[4] * kx, v[5] * ky)); cx = v[4] * kx; cy = v[5] * ky; }
+            else if (cm[0] === 'quadBezTo') { s.push('Q' + P(v[0] * kx, v[1] * ky) + ' ' + P(v[2] * kx, v[3] * ky)); cx = v[2] * kx; cy = v[3] * ky; }
+            else if (cm[0] === 'arc') {
+              const rx = v[0] * kx, ry = v[1] * ky, st = v[2], sw = v[3];
+              const [px0, py0] = ellPt(0, 0, rx, ry, st), [px1, py1] = ellPt(0, 0, rx, ry, st + sw);
+              const ox = cx - px0, oy = cy - py0; cx = ox + px1; cy = oy + py1;
+              s.push('A' + P(rx, ry) + ' 0 ' + (Math.abs(sw) > 180 ? 1 : 0) + ' ' + (sw > 0 ? 1 : 0) + ' ' + P(cx, cy));
+            } else if (cm[0] === 'close') s.push('Z');
+          }
+          out.push({ d: s.join(''), fill: pth.fill, stroke: pth.stroke });
+        }
+        return { paths: out };
+      }
+    }
+    return { d: 'M0 0H' + f(w) + 'V' + f(h) + 'H0Z' };
+  }
+  async function renderDocxDiagrams(d, win, info, st) {
+    const f = (v) => Math.round(v * 100) / 100, E = (v) => v / 9525;
+    const esc = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    const out = [];
+    for (let ri = 0; ri < info.regions.length; ri++) {
+      const units = st.units[ri]; if (!units || !units.length || units.some((u) => !u.isConnected)) continue;
+      // Word places the columns by the table grid; the browser's automatic layout moves them. Use the grid
+      // while measuring.
+      const tbl = info.regions[ri].rows ? units[0].closest('table') : null, tblStyle = tbl ? tbl.getAttribute('style') : null;
+      if (tbl) {
+        const cols = [...tbl.querySelectorAll(':scope > colgroup > col')].map((c) => parseFloat(win.getComputedStyle(c).width) || 0);
+        if (cols.length && cols.every((w) => w > 0)) { tbl.style.tableLayout = 'fixed'; tbl.style.width = cols.reduce((a, b) => a + b, 0) + 'px'; }
+      }
+      const rects = units.map((u) => u.getBoundingClientRect());
+      const reg = { left: Math.min(...rects.map((r) => r.left)), right: Math.max(...rects.map((r) => r.right)), top: Math.min(...rects.map((r) => r.top)), bottom: Math.max(...rects.map((r) => r.bottom)) };
+      if (info.regions[ri].rows) { const t = units[0].closest('table').getBoundingClientRect(); reg.left = Math.min(reg.left, t.left); reg.right = Math.max(reg.right, t.right); }
+      const ox = reg.left, oy = reg.top; let bottom = reg.bottom - oy;
+      const parts = [];
+      // Cell shading and borders of the diagram's rows.
+      if (info.regions[ri].rows) {
+        const lines = [];
+        for (const tr of units) for (const td of tr.cells) {
+          if (td.style.display === 'none') continue;
+          const r = td.getBoundingClientRect(), cs = win.getComputedStyle(td);
+          if (!/^(transparent|rgba\(0, 0, 0, 0\))$/.test(cs.backgroundColor)) parts.push('<rect x="' + f(r.left - ox) + '" y="' + f(r.top - oy) + '" width="' + f(r.width) + '" height="' + f(r.height) + '" fill="' + cs.backgroundColor + '"/>');
+          for (const side of ['top', 'right', 'bottom', 'left']) {
+            const bw = parseFloat(cs.getPropertyValue('border-' + side + '-width')) || 0, bs = cs.getPropertyValue('border-' + side + '-style');
+            if (bw <= 0 || bs === 'none' || bs === 'hidden') continue;
+            const c = cs.getPropertyValue('border-' + side + '-color');
+            const [x1, y1, x2, y2] = side === 'top' ? [r.left, r.top + bw / 2, r.right, r.top + bw / 2] : side === 'bottom' ? [r.left, r.bottom - bw / 2, r.right, r.bottom - bw / 2] : side === 'left' ? [r.left + bw / 2, r.top, r.left + bw / 2, r.bottom] : [r.right - bw / 2, r.top, r.right - bw / 2, r.bottom];
+            lines.push('<line x1="' + f(x1 - ox) + '" y1="' + f(y1 - oy) + '" x2="' + f(x2 - ox) + '" y2="' + f(y2 - oy) + '" stroke="' + c + '" stroke-width="' + f(bw) + '"' + (bs === 'dashed' ? ' stroke-dasharray="' + f(bw * 3) + ' ' + f(bw * 2) + '"' : bs === 'dotted' ? ' stroke-dasharray="' + f(bw) + ' ' + f(bw) + '"' : '') + '/>');
+          }
+        }
+        parts.push(...lines);
+      }
+      // The shapes, back to front.
+      const anchors = info.anchors.map((a, i) => ({ ...a, el: st.hosts[i] })).filter((a) => a.region === ri && a.el && a.el.isConnected).sort((a, b) => a.z - b.z);
+      const shapeSvg = (s) => {
+        const b = s.box, x = E(b.x), y = E(b.y), w = E(b.w), h = E(b.h);
+        const tf = 'translate(' + f(x + w / 2) + ' ' + f(y + h / 2) + ') rotate(' + f(s.rot || 0) + ') scale(' + (s.flipH ? -1 : 1) + ' ' + (s.flipV ? -1 : 1) + ') translate(' + f(-w / 2) + ' ' + f(-h / 2) + ')';
+        if (s.kind === 'group') return '<g transform="' + tf + ' translate(' + f(-x) + ' ' + f(-y) + ')">' + s.children.map(shapeSvg).join('') + '</g>';
+        const g = dgGeom(s.prst, w, h, s.adj || {}, s.cust);
+        const paint = (p) => p && p.c ? '"' + p.c + '"' + (p.a < 1 ? ' ' + 'X-OP' + f(p.a) : '') : '"none"';
+        const fillA = (p) => paint(p).replace(/ X-OP([\d.]+)/, ' fill-opacity="$1"'), strokeA = (p) => paint(p).replace(/ X-OP([\d.]+)/, ' stroke-opacity="$1"');
+        const sw = Math.max(0.5, E(s.sw || 9525));
+        const dash = { dash: [4, 3], sysDash: [3, 1], sysDot: [1, 1], dot: [1, 3], lgDash: [8, 3], dashDot: [4, 3, 1, 3] }[s.dash];
+        const strokeAttrs = ' stroke=' + strokeA(s.stroke) + ' stroke-width="' + f(sw) + '"' + (dash ? ' stroke-dasharray="' + dash.map((v) => f(v * sw)).join(' ') + '"' : '') + ' stroke-linejoin="round"';
+        let body = '';
+        if (g.paths) for (const p of g.paths) body += '<path d="' + p.d + '" fill=' + (p.fill ? fillA(s.fill) : '"none"') + (p.stroke ? strokeAttrs : ' stroke="none"') + '/>';
+        else body += '<path d="' + g.d + '"' + (g.tf ? ' transform="' + g.tf + '"' : '') + ' fill=' + (g.open ? '"none"' : fillA(s.fill)) + strokeAttrs + '/>';
+        // Arrowheads at the ends of lines and arcs.
+        const tip = (e, end) => {
+          if (!e || !end || !s.stroke || !s.stroke.c) return '';
+          const k = { sm: 2, med: 3, lg: 5 }; const L = sw * (k[e.len] || 3), Wd = sw * (k[e.w] || 3) / 2;
+          const bx = end.x - end.ux * L, by = end.y - end.uy * L, nx = -end.uy, ny = end.ux;
+          if (e.type === 'oval') return '<ellipse cx="' + f(end.x - end.ux * L / 2) + '" cy="' + f(end.y - end.uy * L / 2) + '" rx="' + f(L / 2) + '" ry="' + f(Wd) + '" fill="' + s.stroke.c + '"/>';
+          const pts = [[end.x, end.y], [bx + nx * Wd, by + ny * Wd], [bx - nx * Wd, by - ny * Wd]].map(([a, c]) => f(a) + ',' + f(c)).join(' ');
+          if (e.type === 'arrow') return '<polyline points="' + [[bx + nx * Wd, by + ny * Wd], [end.x, end.y], [bx - nx * Wd, by - ny * Wd]].map(([a, c]) => f(a) + ',' + f(c)).join(' ') + '" fill="none" stroke="' + s.stroke.c + '" stroke-width="' + f(sw) + '"/>';
+          return '<polygon points="' + pts + '" fill="' + s.stroke.c + '"/>';
+        };
+        body += tip(s.head, g.start) + tip(s.tail, g.end);
+        let txt = '';
+        if (s.text && st.texts[s.text.id]) {
+          const t = s.text, html = st.texts[s.text.id];
+          const just = t.anchor === 'ctr' ? 'center' : t.anchor === 'b' ? 'flex-end' : 'flex-start';
+          txt = '<g transform="translate(' + f(x + w / 2) + ' ' + f(y + h / 2) + ') rotate(' + f(s.rot || 0) + ') translate(' + f(-w / 2) + ' ' + f(-h / 2) + ')"><foreignObject x="0" y="0" width="' + f(w) + '" height="' + f(h) + '">' +
+            html.replace(/^<div /, '<div style="box-sizing: border-box; width: ' + f(w) + 'px; height: ' + f(h) + 'px; padding: ' + [t.t, t.r, t.b, t.l].map((v) => f(E(v)) + 'px').join(' ') + '; display: flex; flex-direction: column; justify-content: ' + just + '; overflow: visible; color: #000;" ') + '</foreignObject></g>';
+        }
+        return '<g transform="' + tf + '">' + body + '</g>' + txt;
+      };
+      for (const a of anchors) {
+        const p = a.el, td = p.closest('td, th'), pr = p.getBoundingClientRect();
+        let col, cell;
+        if (td) {
+          const r = td.getBoundingClientRect(), cs = win.getComputedStyle(td), n = (v) => parseFloat(cs.getPropertyValue(v)) || 0;
+          cell = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+          // In a table cell Word measures "column" positions from the cell's edge (not its text).
+          col = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+        } else {
+          const par = p.parentElement.getBoundingClientRect();
+          col = { left: par.left, right: par.right, top: reg.top, bottom: reg.bottom };
+          cell = { left: par.left - (info.marL || 96), right: par.right + (info.marL || 96), top: reg.top, bottom: reg.bottom };
+        }
+        const hb = /^(page|margin|leftMargin|rightMargin|insideMargin|outsideMargin)$/.test(a.h.rel) && a.h.rel === 'page' ? cell : col;
+        const vb = /^(paragraph|line)$/.test(a.v.rel) ? { top: pr.top, bottom: pr.bottom } : td ? cell : { top: reg.top, bottom: reg.bottom };
+        const W0 = E(a.spec.box.w), H0 = E(a.spec.box.h);
+        let ax = hb.left + E(a.h.off), ay = vb.top + E(a.v.off);
+        if (a.h.align) ax = a.h.align === 'center' ? (hb.left + hb.right - W0) / 2 : /right|outside/.test(a.h.align) ? hb.right - W0 : hb.left;
+        if (a.v.align) ay = a.v.align === 'center' ? (vb.top + vb.bottom - H0) / 2 : a.v.align === 'bottom' ? vb.bottom - H0 : vb.top;
+        ax -= ox; ay -= oy;
+        // How far the shape reaches down (rotated shapes by their turned outline).
+        const rot = ((a.spec.rot || 0) % 180 + 180) % 180, turned = rot > 45 && rot < 135;
+        const hh = turned ? W0 : H0; bottom = Math.max(bottom, Math.min(ay + H0 / 2 + hh / 2, reg.bottom - oy + 300));
+        parts.push('<g transform="translate(' + f(ax) + ' ' + f(ay) + ')">' + shapeSvg(a.spec) + '</g>');
+      }
+      if (tbl) { if (tblStyle === null) tbl.removeAttribute('style'); else tbl.setAttribute('style', tblStyle); }
+      const Wd = Math.ceil(reg.right - reg.left), Ht = Math.ceil(bottom + 2);
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + Wd + '" height="' + Ht + '" viewBox="0 0 ' + Wd + ' ' + Ht + '"><rect width="' + Wd + '" height="' + Ht + '" fill="#ffffff"/>' + parts.join('') + '</svg>';
+      let src;
+      try {
+        const img = new Image(); img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg); await img.decode();
+        const scale = 2, cv = document.createElement('canvas'); cv.width = Wd * scale; cv.height = Ht * scale;
+        const cx = cv.getContext('2d'); cx.scale(scale, scale); cx.drawImage(img, 0, 0);
+        src = cv.toDataURL('image/png');
+      } catch (e) { console.error('Diagram drawing error:', e); continue; }
+      out.push({ ri, units, src, w: Wd, h: Ht });
+    }
+    // Replace the diagram's rows (or paragraphs) with its picture.
+    for (const o of out) {
+      const img = d.createElement('img'); img.src = o.src; img.alt = 'Diagram'; img.width = o.w;
+      img.style.cssText = 'width: ' + f(o.w * 0.75) + 'pt; max-width: 100%; height: auto;';
+      const p = d.createElement('p'); p.style.cssText = 'margin: 0;'; p.dataset.claudeDiagram = '1'; p.append(img);
+      if (info.regions[o.ri].rows) {
+        const cols = Math.max(...o.units.map((tr) => [...tr.cells].reduce((s, c) => s + (c.style.display === 'none' ? 0 : c.colSpan || 1), 0)));
+        const tr = d.createElement('tr'), td = d.createElement('td'); td.colSpan = cols; td.style.cssText = 'padding: 0;'; td.append(p); tr.append(td);
+        o.units[0].before(tr); for (const u of o.units) u.remove();
+      } else { o.units[0].before(p); for (const u of o.units) u.remove(); }
+    }
+    for (const c of st.containers) c.remove();
+  }
   async function docxToHtml(buf) {
     await loadScript(LIBS.jszip); await loadScript(LIBS.docx);
     try { buf = await prepareDocx(buf); } catch (e) { /* use the file as it is */ }
@@ -1339,6 +1688,24 @@ input[type="number"] { width: 90px; }
       const css = [...styleHost.querySelectorAll('style')].map((s) => s.textContent).join('\n');
       const arts = [...host.querySelectorAll('section.docx > article')];
       if (!arts.length) return '';
+      // Diagram marks from prepareDocx: where each shape sits, which rows hold the diagram, and the text of each box.
+      const dgInfo = docxDiagramInfo; let dgState = null;
+      if (dgInfo) {
+        dgState = { hosts: [], units: dgInfo.regions.map(() => []), texts: [], containers: [] };
+        for (const sp of [...host.querySelectorAll('span')]) {
+          if (!sp.isConnected || sp.querySelector('span')) continue;
+          const t = sp.textContent;
+          if (t.startsWith(DG_A)) { dgState.hosts[parseInt(t.slice(DG_A.length), 10)] = sp.closest('p'); sp.remove(); }
+          else if (t.startsWith(DG_U)) { const ri = parseInt(t.slice(DG_U.length), 10); const u = dgInfo.regions[ri] && dgInfo.regions[ri].rows ? sp.closest('tr') : sp.closest('p'); if (u && !dgState.units[ri].includes(u)) dgState.units[ri].push(u); sp.remove(); }
+          else if (t.startsWith(DG_T)) {
+            const p = sp.closest('p'), id = parseInt(t.slice(DG_T.length), 10);
+            const box = d.createElement('div'); const items = []; let n = p.nextElementSibling;
+            while (n && n.textContent !== DG_TE) { items.push(n); n = n.nextElementSibling; }
+            if (n) n.remove();
+            p.replaceWith(box); box.append(...items); dgState.containers.push(box); dgState.texts[id] = box;
+          }
+        }
+      }
       // Table styles colour the header row, banded rows and first/last columns through row and cell
       // classes. Not every Word file marks them, so mark them by position when they are missing.
       const MARKS = /\b(first-row|last-row|odd-row|even-row|first-col|last-col|odd-col|even-col)\b/;
@@ -1499,6 +1866,14 @@ input[type="number"] { width: 90px; }
         for (const at of [...p.attributes]) h.setAttribute(at.name, at.value);
         h.append(...p.childNodes); p.replaceWith(h);
       }
+      // Word diagrams: drawn into pictures in place of their rows.
+      if (dgInfo && dgState) {
+        try {
+          const ser = new XMLSerializer();
+          dgState.texts = dgState.texts.map((box) => { if (!box) return null; const c = box.cloneNode(true); c.removeAttribute('class'); for (const el of c.querySelectorAll('*')) el.removeAttribute('class'); return ser.serializeToString(c); });
+          await renderDocxDiagrams(d, win, dgInfo, dgState);
+        } catch (e) { console.error('Diagram error:', e); for (const c of dgState.containers) c.remove(); }
+      }
       // Floating groups (from prepareDocx markers): wrap in a box on the right, or leave in line.
       for (const m of [...root.querySelectorAll('p')]) {
         const t = m.textContent;
@@ -1600,6 +1975,18 @@ input[type="number"] { width: 90px; }
       return (/\s/.test(f) ? "'" + f + "'" : f) + (/calibri/i.test(f) ? ', Carlito' : '') + (serif ? ', serif' : ', sans-serif');
     };
 
+    // Letter spacing that makes text as wide as in the PDF (the PDF's text is often slightly condensed),
+    // measured against the font the browser actually uses, so lines wrap where they do in the PDF.
+    const measureCtx = document.createElement('canvas').getContext('2d');
+    const spacingFor = (it) => {
+      try {
+        measureCtx.font = (it.italic ? 'italic ' : '') + (it.bold ? 'bold ' : '') + it.size + 'px ' + famCss(it.family);
+        const nat = measureCtx.measureText(it.str).width;
+        const n = it.str.length; if (n < 2 || !(nat > 0)) return 0;
+        const ls = (it.x1 - it.x0 - nat) / n;
+        return Math.abs(ls) < 0.02 ? 0 : Math.max(-1.5, Math.min(1.5, ls));
+      } catch (e) { return 0; }
+    };
     const center = (it) => [(it.x0 + it.x1) / 2, (it.top + it.bot) / 2];
     const inside = (pt, b, m = 0.5) => pt[0] >= b.x0 - m && pt[0] <= b.x1 + m && pt[1] >= b.y0 - m && pt[1] <= b.y1 + m;
     // ---------- 1. Read every page ----------
@@ -1615,15 +2002,16 @@ input[type="number"] { width: 90px; }
       const toTop = (x, y) => [x - vx0, H - (y - vy0)];
       const pathShapes = (p) => {
         // Returns rectangles (axis aligned) and segments of a path, in page coordinates (top-left origin).
-        const out = { rects: [], segs: [] };
+        const out = { rects: [], segs: [], pts: [], curved: false, diag: false };
         const [ops, coords] = p; let ci = 0; let poly = []; let start = null;
+        const addPt = (q) => { out.pts.push(q); return q; };
         const flushPoly = () => {
           if (poly.length >= 4) {
             const xs = poly.map((q) => q[0]), ys = poly.map((q) => q[1]);
             const axis = poly.every((q, i) => { const r = poly[(i + 1) % poly.length]; return Math.abs(q[0] - r[0]) < 0.3 || Math.abs(q[1] - r[1]) < 0.3; });
             if (axis) out.rects.push({ x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
           }
-          for (let i = 0; i + 1 < poly.length; i++) out.segs.push([poly[i], poly[i + 1]]);
+          for (let i = 0; i + 1 < poly.length; i++) { out.segs.push([poly[i], poly[i + 1]]); const dx = Math.abs(poly[i][0] - poly[i + 1][0]), dy = Math.abs(poly[i][1] - poly[i + 1][1]); if (dx > 0.8 && dy > 0.8) out.diag = true; }
           poly = [];
         };
         for (const op of ops) {
@@ -1631,14 +2019,26 @@ input[type="number"] { width: 90px; }
             const [x, y, w, h] = coords.slice(ci, ci + 4); ci += 4;
             const a = toTop(...ap(ctm, x, y)), b = toTop(...ap(ctm, x + w, y + h));
             out.rects.push({ x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]) });
-          } else if (op === OPS.moveTo) { flushPoly(); const q = toTop(...ap(ctm, coords[ci], coords[ci + 1])); ci += 2; poly = [q]; start = q; }
-          else if (op === OPS.lineTo) { const q = toTop(...ap(ctm, coords[ci], coords[ci + 1])); ci += 2; poly.push(q); }
-          else if (op === OPS.curveTo) { ci += 6; poly = []; }
-          else if (op === OPS.curveTo2 || op === OPS.curveTo3) { ci += 4; poly = []; }
+            addPt(a); addPt(b);
+          } else if (op === OPS.moveTo) { flushPoly(); const q = addPt(toTop(...ap(ctm, coords[ci], coords[ci + 1]))); ci += 2; poly = [q]; start = q; }
+          else if (op === OPS.lineTo) { const q = addPt(toTop(...ap(ctm, coords[ci], coords[ci + 1]))); ci += 2; poly.push(q); }
+          else if (op === OPS.curveTo) { for (let k = 0; k < 6; k += 2) addPt(toTop(...ap(ctm, coords[ci + k], coords[ci + k + 1]))); ci += 6; poly = []; out.curved = true; }
+          else if (op === OPS.curveTo2 || op === OPS.curveTo3) { for (let k = 0; k < 4; k += 2) addPt(toTop(...ap(ctm, coords[ci + k], coords[ci + k + 1]))); ci += 4; poly = []; out.curved = true; }
           else if (op === OPS.closePath) { if (start && poly.length) poly.push(start); }
         }
         flushPoly();
         return out;
+      };
+      // Every painted path, with whether it has curves or slanted edges (boxes with round corners,
+      // arrows, braces, connectors): those belong to diagrams, not to tables.
+      const shapes = [];
+      const recordShape = (pth) => {
+        const s = pathShapes(pth); if (!s.pts.length) return;
+        const xs = s.pts.map((q) => q[0]), ys = s.pts.map((q) => q[1]);
+        let b = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+        if (clip) b = { x0: Math.max(b.x0, clip.x0), y0: Math.max(b.y0, clip.y0), x1: Math.min(b.x1, clip.x1), y1: Math.min(b.y1, clip.y1) };
+        if (b.x1 - b.x0 < 0.3 && b.y1 - b.y0 < 0.3) return;
+        shapes.push({ ...b, curved: s.curved, diag: s.diag, art: inArtifact() });
       };
       for (let i = 0; i < ol.fnArray.length; i++) {
         const fn = ol.fnArray[i], a = ol.argsArray[i];
@@ -1655,10 +2055,12 @@ input[type="number"] { width: 90px; }
           case OPS.setLineWidth: lw = a[0]; break;
           case OPS.constructPath: path = a; break;
           case OPS.fill: case OPS.eoFill: case OPS.fillStroke: case OPS.eoFillStroke: case OPS.closeFillStroke: case OPS.closeEOFillStroke:
+            if (path) recordShape(path);
             if (path) { const s = pathShapes(path); for (const r0 of s.rects) { const r = clip ? { x0: Math.max(r0.x0, clip.x0), y0: Math.max(r0.y0, clip.y0), x1: Math.min(r0.x1, clip.x1), y1: Math.min(r0.y1, clip.y1) } : r0; if (r.x1 - r.x0 > 0.05 && r.y1 - r.y0 > 0.05) fills.push({ ...r, c: fill.slice(), z: zc++, art: inArtifact() }); } }
             if (path && (fn === OPS.fillStroke || fn === OPS.eoFillStroke || fn === OPS.closeFillStroke || fn === OPS.closeEOFillStroke)) { const s = pathShapes(path); for (const g of s.segs) strokes.push({ a: g[0], b: g[1], w: lw * Math.hypot(ctm[0], ctm[1]), c: stroke.slice(), z: zc++, art: inArtifact() }); }
             path = null; break;
           case OPS.stroke: case OPS.closeStroke:
+            if (path) recordShape(path);
             if (path) { const s = pathShapes(path); for (const g of s.segs) strokes.push({ a: g[0], b: g[1], w: lw * Math.hypot(ctm[0], ctm[1]), c: stroke.slice(), z: zc++, art: inArtifact() }); for (const r of s.rects) { const w = lw * Math.hypot(ctm[0], ctm[1]); strokes.push({ a: [r.x0, r.y0], b: [r.x1, r.y0], w, c: stroke.slice() }, { a: [r.x1, r.y0], b: [r.x1, r.y1], w, c: stroke.slice() }, { a: [r.x0, r.y1], b: [r.x1, r.y1], w, c: stroke.slice() }, { a: [r.x0, r.y0], b: [r.x0, r.y1], w, c: stroke.slice() }); } }
             path = null; break;
           case OPS.clip: case OPS.eoClip: if (path) { const sh = pathShapes(path); const bb = sh.rects.length ? sh.rects.reduce((a, r) => ({ x0: Math.min(a.x0, r.x0), y0: Math.min(a.y0, r.y0), x1: Math.max(a.x1, r.x1), y1: Math.max(a.y1, r.y1) })) : null; if (bb) clip = clip ? { x0: Math.max(clip.x0, bb.x0), y0: Math.max(clip.y0, bb.y0), x1: Math.min(clip.x1, bb.x1), y1: Math.min(clip.y1, bb.y1) } : bb; } break;
@@ -1684,7 +2086,10 @@ input[type="number"] { width: 90px; }
       for (const it of tc.items) {
         if (it.type === 'beginMarkedContent' || it.type === 'beginMarkedContentProps') { tmc.push(it.tag === 'Artifact'); continue; }
         if (it.type === 'endMarkedContent') { tmc.pop(); continue; }
-        if (typeof it.str !== 'string' || !it.str.trim().length) continue; // spaces come back from the gaps between words
+        if (typeof it.str !== 'string') continue;
+        // Space pieces are not kept (they can stretch across table columns), but the piece before one
+        // remembers that a space follows it, so words never run together.
+        if (!it.str.trim().length) { if (items.length && it.str.length) items[items.length - 1].sp = true; continue; }
         const t = it.transform; const size = Math.hypot(t[2], t[3]) || it.height || 10;
         if (Math.abs(t[1]) > 0.01 * size || Math.abs(t[2]) > 0.01 * size) continue; // rotated text is left out
         const [x, y] = toTop(t[4], t[5]);
@@ -1718,7 +2123,7 @@ input[type="number"] { width: 90px; }
       // Links
       let links = [];
       try { links = (await page.getAnnotations()).filter((a) => a.subtype === 'Link' && a.url).map((a) => { const p0 = toTop(a.rect[0], a.rect[1]), p1 = toTop(a.rect[2], a.rect[3]); return { url: a.url, x0: Math.min(p0[0], p1[0]), x1: Math.max(p0[0], p1[0]), y0: Math.min(p0[1], p1[1]), y1: Math.max(p0[1], p1[1]) }; }); } catch (e) { /* none */ }
-      pages.push({ n, W, H, items, fills, strokes, images: images.filter((i) => i.src), links });
+      pages.push({ n, W, H, items, fills, strokes, shapes, images: images.filter((i) => i.src), links, page });
     }
     // ---------- 2. Page headers and footers ----------
     const sig = (it) => it.str.trim() + '@' + Math.round(it.x0) + ',' + Math.round(it.base);
@@ -1735,11 +2140,67 @@ input[type="number"] { width: 90px; }
       p.items = p.items.filter((it) => !drop(it));
       // Page furniture shapes (header/footer boxes and lines) in the header and footer areas.
       const furniture = (y0, y1) => (y0 >= footTop) || (y1 <= headBot && headBot > 6);
+      p.furniture = furniture;
       p.fills = p.fills.filter((r) => !(r.art && furniture(r.y0, r.y1)));
       p.strokes = p.strokes.filter((sg) => !(sg.art && furniture(Math.min(sg.a[1], sg.b[1]), Math.max(sg.a[1], sg.b[1]))));
       p.images = p.images.filter((im) => !im.art && !(pages.length > 1 && band((im.y0 + im.y1) / 2) && icounts[imgSig(im)] >= Math.min(2, pages.length)));
       // Footer text that is drawn as plain text near the bottom on every page but differs slightly
       // (page numbers) is handled above by position; any remaining text below the last footer line stays.
+    }
+
+    // ---------- 2b. Diagrams ----------
+    // Boxes with round corners, arrows, braces and connectors placed freely on the page (a flowchart)
+    // cannot be rebuilt as HTML that looks the same in the editor, the PDF and on a phone. The area they
+    // cover is copied from the page as a sharp picture instead, exactly as in the PDF. Everything
+    // around it stays HTML.
+    const overlaps = (a, b, m = 0) => a.x0 < b.x1 + m && a.x1 > b.x0 - m && a.y0 < b.y1 + m && a.y1 > b.y0 - m;
+    for (const p of pages) {
+      p.diagrams = [];
+      // Word marks floating shapes as page furniture too, so only the header and footer areas are skipped.
+      const body = (r) => !(r.art && p.furniture(r.y0, r.y1));
+      const seeds = p.shapes.filter((sh) => body(sh) && (sh.curved || sh.diag) && (sh.x1 - sh.x0) * (sh.y1 - sh.y0) > 6);
+      if (seeds.length < 3) continue;
+      const par = seeds.map((_, i) => i); const fd = (i) => par[i] === i ? i : (par[i] = fd(par[i]));
+      for (let i = 0; i < seeds.length; i++) for (let j = i + 1; j < seeds.length; j++) if (overlaps(seeds[i], seeds[j], 14)) par[fd(i)] = fd(j);
+      const groups = {}; seeds.forEach((sd, i) => { (groups[fd(i)] = groups[fd(i)] || []).push(sd); });
+      const wide = p.W * 0.75; // full-width bars and tables around a diagram are not part of it
+      const bars = p.fills.filter((r) => r.x1 - r.x0 >= wide && r.y1 - r.y0 > 3 && !isWhite(r.c));
+      const inBar = (it) => bars.some((r) => { const cx = (it.x0 + it.x1) / 2, cy = (it.top + it.bot) / 2; return cx > r.x0 && cx < r.x1 && cy > r.y0 && cy < r.y1; });
+      const cands = [
+        ...p.items.filter((it) => !inBar(it)).map((it) => ({ x0: it.x0, x1: it.x1, y0: it.top, y1: it.bot })),
+        ...p.fills.filter((r) => body(r) && r.x1 - r.x0 < wide),
+        ...p.shapes.filter((r) => body(r) && r.x1 - r.x0 < wide),
+        ...p.images
+      ];
+      let boxes = Object.values(groups).filter((g) => g.length >= 3).map((g) => ({ x0: Math.min(...g.map((q) => q.x0)), y0: Math.min(...g.map((q) => q.y0)), x1: Math.max(...g.map((q) => q.x1)), y1: Math.max(...g.map((q) => q.y1)) }));
+      for (const d of boxes) {
+        for (let guard = 0; guard < 30; guard++) {
+          let grew = false;
+          for (const c of cands) if (overlaps(c, d, 3) && (c.x0 < d.x0 - 0.1 || c.x1 > d.x1 + 0.1 || c.y0 < d.y0 - 0.1 || c.y1 > d.y1 + 0.1)) { d.x0 = Math.min(d.x0, c.x0); d.x1 = Math.max(d.x1, c.x1); d.y0 = Math.min(d.y0, c.y0); d.y1 = Math.max(d.y1, c.y1); grew = true; }
+          if (!grew) break;
+        }
+      }
+      // Diagrams that now overlap become one.
+      for (let changed = true; changed;) {
+        changed = false;
+        for (let i = 0; i < boxes.length && !changed; i++) for (let j = i + 1; j < boxes.length && !changed; j++) if (overlaps(boxes[i], boxes[j], 3)) { const a = boxes[i], b = boxes[j]; boxes[i] = { x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) }; boxes.splice(j, 1); changed = true; }
+      }
+      const inD = (b) => p.diagrams.some((d) => { const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2; return cx > d.x0 && cx < d.x1 && cy > d.y0 && cy < d.y1; });
+      for (const d of boxes) {
+        const pad = 2, scale = 2;
+        const cv = document.createElement('canvas');
+        cv.width = Math.ceil((d.x1 - d.x0 + 2 * pad) * scale); cv.height = Math.ceil((d.y1 - d.y0 + 2 * pad) * scale);
+        const ctx = cv.getContext('2d'); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, cv.width, cv.height);
+        try {
+          await p.page.render({ canvasContext: ctx, viewport: p.page.getViewport({ scale }), transform: [1, 0, 0, 1, -(d.x0 - pad) * scale, -(d.y0 - pad) * scale] }).promise;
+          p.diagrams.push({ x0: d.x0 - pad, y0: d.y0 - pad, x1: d.x1 + pad, y1: d.y1 + pad, src: cv.toDataURL('image/png') });
+        } catch (e) { /* leave this area as text */ }
+      }
+      if (!p.diagrams.length) continue;
+      p.items = p.items.filter((it) => !inD({ x0: it.x0, x1: it.x1, y0: it.top, y1: it.bot }));
+      p.fills = p.fills.filter((r) => !inD(r));
+      p.strokes = p.strokes.filter((sg) => !inD({ x0: Math.min(sg.a[0], sg.b[0]), x1: Math.max(sg.a[0], sg.b[0]), y0: Math.min(sg.a[1], sg.b[1]), y1: Math.max(sg.a[1], sg.b[1]) }));
+      p.images = p.images.filter((im) => !inD(im));
     }
 
     // ---------- 3. Underlines (a thin bar right under a run of text, the same length as it) ----------
@@ -1858,13 +2319,14 @@ input[type="number"] { width: 90px; }
     };
     const runsHtml = (items, links) => {
       let html = ''; let prev = null; let open = null;
-      const key = (i) => [i.family, i.bold, i.italic, round(i.size, 1), i.c.join(','), i.va || '', i.u ? 1 : 0].join('|');
+      for (const i of items) if (i.ls === undefined) i.ls = i.va ? 0 : spacingFor(i);
+      const key = (i) => [i.family, i.bold, i.italic, round(i.size, 1), i.c.join(','), i.va || '', i.u ? 1 : 0, round(i.ls, 1)].join('|');
       const flush = () => { if (open) { html += open.text + (open.va ? '</' + open.va + '>' : '') + '</span>'; open = null; } };
       for (const it of items) {
         let s = it.str;
         if (prev) {
           const gap = it.x0 - prev.x1;
-          if (gap > spaceW(Math.min(prev.size, it.size)) * 0.6 && !/\s$/.test(prev.str) && !/^\s/.test(s)) s = ' ' + s;
+          if ((gap > spaceW(Math.min(prev.size, it.size)) * 0.6 || (prev.sp && gap > -0.5)) && !/\s$/.test(prev.str) && !/^\s/.test(s)) s = ' ' + s;
         }
         const k = key(it);
         if (!open || open.k !== k) {
@@ -1873,6 +2335,7 @@ input[type="number"] { width: 90px; }
           if (it.bold) sty.push('font-weight: bold'); if (it.italic) sty.push('font-style: italic');
           if (!(it.c[0] < 8 && it.c[1] < 8 && it.c[2] < 8)) sty.push('color: ' + rgb(it.c));
           if (it.u) sty.push('text-decoration: underline');
+          if (Math.abs(it.ls) >= 0.05) sty.push('letter-spacing: ' + round(it.ls, 2) + 'pt');
           open = { k, text: '', va: it.va };
           html += '<span style="' + sty.join('; ') + ';">' + (it.va ? '<' + it.va + ' style="line-height: 0;">' : '');
         }
@@ -1913,6 +2376,13 @@ input[type="number"] { width: 90px; }
       // The right edge of the text column around each line (next to a picture it is narrower).
       const localRight = lines.map((l, i) => Math.max(...lines.filter((o, j) => Math.abs(j - i) <= 4 && o.x0 < l.x1 && o.x1 > l.x0).map((o) => o.x1)));
       const blocks = []; let cur = null;
+      // Lines centred in the box (equal space left and right).
+      // A box whose lines are all centred (full lines included) is centred text.
+      // Measured against the cell's own edges when this is a table cell.
+      const cl = box.cx0 !== undefined ? box.cx0 : left, cr = box.cx1 !== undefined ? box.cx1 : right;
+      for (const l of lines) { l.lgC = l.tx0 - cl; l.rgC = cr - l.x1; l.sym = !l.marker && Math.abs(l.lgC - l.rgC) < 3; }
+      const boxCentred = !lines.some((l) => l.marker) && lines.filter((l) => l.sym).length >= lines.length / 2 && lines.some((l) => l.sym && l.lgC > 6);
+      for (const l of lines) l.cent = boxCentred || (l.sym && l.tx0 - left > 4);
       for (let i = 0; i < lines.length; i++) {
         const l = lines[i], prev = lines[i - 1];
         const pitch = prev ? l.base - prev.base : 0;
@@ -1921,6 +2391,7 @@ input[type="number"] { width: 90px; }
         if (cur && !brk) {
           const p0 = cur.lines[cur.lines.length - 1];
           if (pitch > normal * 1.25 + 1) brk = true;                                   // extra space: new paragraph
+          else if (boxCentred && Math.abs(l.size - p0.size) <= 1.5 && !(!l.sym && l.lgC > l.rgC + 4) && (() => { const a = p0.items[p0.items.length - 1], b = l.items[0]; return a && b && a.bold === b.bold && a.italic === b.italic; })()) { /* centred text continues; a first-line indent starts a new paragraph */ }
           else if (p0.x1 + spaceW(l.size) + firstWordW(l) < (useLocal ? Math.min(right, localRight[i - 1]) : right) - 3 && !cur.centered) brk = true; // short line: hard break
           else if (Math.abs(l.tx0 - cur.textX) > 3 && !(cur.lines.length === 1 && cur.marker)) brk = true; // different indent
           else if (Math.abs(l.size - p0.size) > 1.5) brk = true;
@@ -1937,7 +2408,7 @@ input[type="number"] { width: 90px; }
       const domLeft = blocks.length > 1 && starts[domKey] >= 2 ? +domKey : null;
       for (const b of blocks) {
         const lg = b.lines.map((l) => l.tx0 - left), rg = b.lines.map((l) => right - l.x1);
-        const centered = b.lines.every((l, i) => Math.abs(lg[i] - rg[i]) < 3 && lg[i] > 4 && (domLeft === null || Math.abs(l.tx0 - domLeft) > 4)) && !b.marker;
+        const centered = (boxCentred && !b.marker) || (b.lines.every((l, i) => Math.abs(lg[i] - rg[i]) < 3 && lg[i] > 4 && (domLeft === null || Math.abs(l.tx0 - domLeft) > 4)) && !b.marker);
         const rightAl = !centered && b.lines.every((l, i) => rg[i] < 3 && lg[i] > 20);
         const justify = !centered && b.lines.length >= 2 && b.lines.slice(0, -1).every((l, i) => rg[i] < 2.5) && b.lines.slice(0, -1).some((l) => l.items.length > 2);
         b.align = centered ? 'center' : rightAl ? 'right' : justify ? 'justify' : null;
@@ -1957,7 +2428,7 @@ input[type="number"] { width: 90px; }
         if (extra) s.push(...extra);
         return s.join('; ') + ';';
       };
-      const body = (b) => b.lines.map((l) => lineHtml(l, links)).join(b.align === 'center' || b.align === 'right' ? '<br>' : ' ').replace(/ {2,}/g, ' ');
+      const body = (b) => b.lines.map((l) => lineHtml(l, links)).join(b.align === 'right' ? '<br>' : ' ').replace(/ {2,}/g, ' ');
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
         if (!b.marker) { html += '<p style="' + pStyle(b, b.indent > 2 ? ['margin-left: ' + round(b.indent, 1) + 'pt'] : null) + '">' + body(b) + '</p>'; continue; }
@@ -2084,7 +2555,7 @@ input[type="number"] { width: 90px; }
             else if (above > below + 6 && below < 4) sty.push('vertical-align: bottom');
             else sty.push('vertical-align: top');
           } else sty.push('vertical-align: top');
-          const inner = { x0: b.x0 + padL, x1: b.x1 - padR, y0: b.y0, y1: b.y1 };
+          const inner = { x0: b.x0 + padL, x1: b.x1 - padR, y0: b.y0, y1: b.y1, cx0: b.x0, cx1: b.x1 };
           // Tables inside this cell.
           const kidsT = (nestedOf.get(t) || []).filter((n) => n.x0 >= b.x0 - 1 && n.x1 <= b.x1 + 1 && n.y0 >= b.y0 - 1 && n.y1 <= b.y1 + 1);
           const content = flowBlocks(p, its, inner, kidsT, nestedOf, true);
@@ -2122,6 +2593,10 @@ input[type="number"] { width: 90px; }
           parts.push({ y: r.y0, x: r.x0, html: '<div style="background-color: ' + rgb(r.c) + '; padding: ' + round(Math.max(0, above - 1), 1) + 'pt ' + 2 + 'pt ' + round(Math.max(0, below - 1), 1) + 'pt;' + (Math.abs(ml) > 3 ? ' margin-left: ' + round(ml, 1) + 'pt;' : '') + (Math.abs(mr) > 3 ? ' margin-right: ' + round(mr, 1) + 'pt;' : '') + '">' + inner + '</div>', bar: r, bottom: r.y1 });
         }
       }
+      if (!inCell) for (const dg of p.diagrams || []) {
+        const w = dg.x1 - dg.x0, ml = dg.x0 - box.x0;
+        parts.push({ y: dg.y0, x: dg.x0, bottom: dg.y1, diagram: dg, html: '<p style="margin: 0;' + (ml > 3 && ml < (box.x1 - box.x0) * 0.3 ? ' margin-left: ' + round(ml, 1) + 'pt;' : '') + '"><img src="' + dg.src + '" alt="Diagram" width="' + Math.round(w / 0.75) + '" style="width: ' + round(w, 1) + 'pt; max-width: 100%; height: auto;"></p>' });
+      }
       // Pictures.
       const pics = p.images.filter((im) => inside([(im.x0 + im.x1) / 2, (im.y0 + im.y1) / 2], box, 1) && !im.placed);
       for (const im of pics) {
@@ -2135,7 +2610,7 @@ input[type="number"] { width: 90px; }
       const textParts = [];
       const bands = [];
       let lastY = -1e9;
-      for (const a of anchors) { bands.push([lastY, a.y]); lastY = a.table ? a.table.y1 : a.bar.y1; }
+      for (const a of anchors) { bands.push([lastY, a.y]); lastY = a.bottom !== undefined ? a.bottom : a.table ? a.table.y1 : a.bar.y1; }
       bands.push([lastY, 1e9]);
       // Floating pictures: text beside a picture (on its side) goes into a box with the picture.
       for (const q of parts.filter((x) => x.img)) {
