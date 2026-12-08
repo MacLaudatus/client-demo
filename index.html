@@ -642,6 +642,107 @@ input[type="number"] { width: 90px; }
     if (sw != null && sw > avail) writeStyle(img, d.map(([p, v]) => (p === 'width' ? [p, avail + 'px'] : p === 'height' && sh != null ? [p, Math.round(sh * avail / sw) + 'px'] : [p, v])));
     S.imageList.push({ n: idx + 1, w: Math.round(w), to: avail });
   }
+  // Column widths that keep words whole. A column set narrower than its longest word makes the
+  // browser and the eGuide either widen it (so the widths you set are not the ones you see) or, once
+  // words may break, split the word. The section is laid out at the page width the way the browser
+  // keeps words whole, starting from the widths that were set, and where that differs from what the
+  // cleaned section would show, those whole-word widths are written into the table.
+  let acHost = null;
+  function autoColumns(body, contentPx, keptCss, S) {
+    const tables0 = [...body.querySelectorAll('table')];
+    if (!tables0.length) return;
+    if (!acHost) { acHost = document.createElement('div'); acHost.setAttribute('aria-hidden', 'true'); acHost.style.cssText = 'position:absolute;left:-20000px;top:0;visibility:hidden;pointer-events:none'; acHost.attachShadow({ mode: 'open' }); }
+    if (!acHost.isConnected) document.body.appendChild(acHost);
+    try {
+      const root = fillShadow(acHost.shadowRoot, body.innerHTML, keptCss);
+      root.style.width = contentPx + 'px';
+      const live = [...root.querySelectorAll('table')];
+      if (live.length !== tables0.length) return;
+      // Grid position of every cell (rows and columns it covers), merged cells included.
+      const gridOf = (t) => {
+        const map = []; const cells = [];
+        [...t.rows].forEach((row, ri) => {
+          let ci = 0;
+          for (const c of row.cells) {
+            while (map[ri] && map[ri][ci]) ci++;
+            const cs = Math.max(1, c.colSpan || 1), rs = Math.max(1, c.rowSpan || 1);
+            for (let r = ri; r < ri + rs; r++) { map[r] = map[r] || []; for (let k = ci; k < ci + cs; k++) map[r][k] = c; }
+            cells.push({ c, ci, cs }); ci += cs;
+          }
+        });
+        return { cells, n: Math.max(0, ...map.map((r) => (r ? r.length : 0))) };
+      };
+      const colWidths = (t, g) => {
+        const edges = Array.from({ length: g.n }, () => []);
+        for (const { c, ci, cs } of g.cells) if (cs === 1) { const r = c.getBoundingClientRect(); edges[ci].push(r.width); }
+        if (edges.some((e) => !e.length)) return null;
+        return edges.map((e) => Math.max(...e));
+      };
+      const setWrap = (t, v) => { for (const row of t.rows) for (const c of row.cells) c.style.overflowWrap = v; };
+      let changedTables = 0;
+      live.forEach((t, i) => {
+        if (t.closest('[data-claude-skip]')) return;
+        const g = gridOf(t);
+        if (g.n < 2) return;
+        // As the cleaned section will show it (words may break inside cells).
+        setWrap(t, 'anywhere'); const shown = colWidths(t, g);
+        // As the browser lays it out with whole words, from the same widths.
+        setWrap(t, 'normal'); const whole = colWidths(t, g);
+        if (!shown || !whole) return;
+        const diff = Math.max(...whole.map((w, k) => Math.abs(w - shown[k])));
+        // Also when a word sticks out of its column (a table set to a fixed layout).
+        const sticks = g.cells.some(({ c }) => c.scrollWidth > c.clientWidth + 1);
+        if (diff <= 2 && !sticks) return;
+        let ws = whole;
+        if (sticks) {
+          // Fixed layout: let the browser size the columns for whole words, then keep the table width.
+          const tw = t.getBoundingClientRect().width;
+          t.style.tableLayout = 'auto';
+          const w2 = colWidths(t, g); if (!w2) return;
+          ws = w2; t.style.width = tw + 'px';
+        }
+        // A little room so rounding never splits a word: columns at their narrowest get 3 px more,
+        // taken from the column with the most room to spare.
+        {
+          const keepW = t.style.width, keepL = t.style.tableLayout;
+          t.style.tableLayout = 'auto'; t.style.width = '1px';
+          const mins = colWidths(t, g);
+          t.style.width = keepW; t.style.tableLayout = keepL;
+          ws = ws.slice();
+          if (mins) for (let k = 0; k < ws.length; k++) {
+            const need = mins[k] + 3 - ws[k]; if (need <= 0) continue;
+            let best = -1; for (let j = 0; j < ws.length; j++) if (j !== k && (best < 0 || ws[j] - mins[j] > ws[best] - mins[best])) best = j;
+            const give = best < 0 ? 0 : Math.min(need, Math.max(0, ws[best] - mins[best] - 3));
+            if (give > 0) { ws[k] += give; ws[best] -= give; }
+          }
+        }
+        const t0 = tables0[i]; const g0 = gridOf(t0);
+        if (g0.n !== g.n) return;
+        const fmtPx = (v) => (Math.round(v * 10) / 10) + 'px';
+        // Column widths go on the table's columns (as the eGuide editor writes them); widths on single
+        // cells would fight them.
+        for (const c of [...t0.querySelectorAll(':scope > colgroup, :scope > col')]) c.remove();
+        const cg = t0.ownerDocument.createElement('colgroup');
+        for (const w of ws) { const c = t0.ownerDocument.createElement('col'); c.setAttribute('style', 'width: ' + fmtPx(w) + ';'); cg.append(c); }
+        const cap = t0.querySelector(':scope > caption'); if (cap) cap.after(cg); else t0.prepend(cg);
+        for (const { c } of g0.cells) { c.removeAttribute('width'); writeStyle(c, getStyle(c).filter(([p]) => p !== 'width')); }
+        const d0 = getStyle(t0).filter(([p, v]) => !(p === 'table-layout' && /fixed/i.test(v)));
+        if (sticks || decl(d0, 'width') || t0.getAttribute('width')) {
+          const total = ws.reduce((a, b) => a + b, 0);
+          const ownW = decl(d0, 'width');
+          if (!/%\s*$/.test(ownW || '') && !/%\s*$/.test(t0.getAttribute('width') || '')) { t0.removeAttribute('width'); const d = d0.filter(([p]) => p !== 'width'); d.push(['width', fmtPx(Math.min(total, contentPx))]); writeStyle(t0, d); }
+          else writeStyle(t0, d0);
+        }
+        // Keep the live copy in step, so tables inside this one are measured in their new space.
+        for (const { c } of g.cells) c.style.removeProperty('width');
+        for (const c of [...t.querySelectorAll(':scope > colgroup, :scope > col')]) c.remove();
+        t.prepend(cg.cloneNode(true));
+        changedTables++;
+      });
+      if (changedTables) add(S, 'columnWidths', changedTables);
+    } catch (e) { /* leave the widths as they are */ }
+    finally { acHost.shadowRoot.replaceChildren(); }
+  }
   function fit(doc, body, contentPx, S) {
     const tol = 1; S.tableList = []; S.imageList = []; S.bigFiles = [];
     const tables = [...body.querySelectorAll('table')];
@@ -767,6 +868,7 @@ input[type="number"] { width: 90px; }
     wordMarkup(doc, body, S);
     editorAttrs(body, S);
     pdfCss(doc, body, S);
+    autoColumns(body, contentPx, keptCss, S);
     fit(doc, body, contentPx, S);
     wrapLong(doc, body, contentPx, S);
     findLocalImages(body, S);
@@ -785,6 +887,7 @@ input[type="number"] { width: 90px; }
   /* ---------- Rendering and measuring on paper ---------- */
   const BASE_CSS = ':host{all:initial;display:block}' +
     '.eg-root{display:block;width:100%;font-family:Arial,Helvetica,sans-serif;font-size:11pt;line-height:1.35;color:#000;text-align:left}' +
+    '.eg-root figure.table{margin:0.9em auto;display:table}.eg-root figure.image{margin:0.9em auto}' +
     '.eg-root table{border-collapse:collapse}.eg-root th,.eg-root td{border:1px solid #c2c2c2}' +
     '.eg-root [data-eg-over]{outline:2px solid #E54A6C!important;outline-offset:-1px;background-color:rgba(229,74,108,0.07)!important}' +
     '.eg-root a{cursor:default}';
@@ -878,6 +981,7 @@ input[type="number"] { width: 90px; }
     if (S.nowrap) cut.push(plural(S.nowrap, '"no wrap" setting') + ' removed so text can wrap.');
     if (S.longWords) cut.push('Long links can now wrap in ' + plural(S.longWords, 'place') + '.');
     if (S.positioned) cut.push(plural(S.positioned, 'floating text box', 'floating text boxes') + ' put back in line with the text.');
+    if (S.columnWidths) groups.push({ cls: 'ok', label: 'Fixed', title: 'Column widths set automatically', why: 'Some columns were set narrower than their longest word, so words would split or the widths you set would not be the ones shown.', lines: [plural(S.columnWidths, 'table') + ' now ' + (S.columnWidths === 1 ? 'has' : 'have') + ' column widths that keep every word whole on the A4 page, as close as possible to the widths that were set.'] });
     if (cut.length) groups.push({ cls: 'ok', label: 'Fixed', title: 'Cut off on the right of the PDF', why: 'The A4 page has room for ' + textW + '. Content set wider than that can be cropped.', lines: cut });
     // 1b. Cut off in the phone app
     if (S.phoneWidths || S.phoneWrap) {
