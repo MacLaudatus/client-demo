@@ -202,8 +202,8 @@ input[type="number"] { width: 90px; }
         </div>
       </div>
       <label for="src" class="vh">Section HTML</label>
-      <textarea id="src" spellcheck="false" placeholder="Paste the section HTML from the editor's Source view here."></textarea>
-      <p class="hint" id="src-hint">This is an example section with common problems. Paste your own section to replace it.</p>
+      <textarea id="src" spellcheck="false" placeholder="Paste the section HTML from the editor's Source view here, or open a Word (.docx), PDF or HTML file."></textarea>
+      <p class="hint" id="src-hint">Tip: you can also paste straight from Word, or drop a .docx, .pdf or .html file on the box.</p>
     </div>
 
     <div class="card" aria-live="polite">
@@ -1278,8 +1278,9 @@ input[type="number"] { width: 90px; }
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   }
   window.eguideClean = clean;
-  srcEl.value = $('#sample-src').textContent.replace('{{FLOW_SVG}}', flowSvg()).trim();
-  state.isSample = true;
+  // Start empty: no example section is loaded when the tool opens.
+  srcEl.value = '';
+  state.isSample = false;
   run();
 })();
 </script>
