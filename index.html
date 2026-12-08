@@ -607,6 +607,37 @@ input[type="number"] { width: 90px; }
       t.rows.length && [...t.rows].forEach((row, ri) => { for (const c of row.cells) { const cw = cssWidth(c); if (cw != null) { toPct(c, cw, rowW || tw); if (ri === 0 && !own.length) pcts.push(Math.round((cw / (rowW || tw)) * 100)); } } });
       S.tableList.push({ n: idx + 1, w: Math.round(tw), pcts });
     });
+    // Phones: the eGuide app shows sections on a screen far narrower than A4. Fixed pixel widths and
+    // long words that can't break keep a table at its desktop width, so it is cut off on the right.
+    // Pixel widths become percentages that give the same size on the A4 page, and words in cells may
+    // break only when a column is too narrow for them (on a phone), so desktop and PDF look the same.
+    tables.forEach((t) => {
+      if (S.tableList.some((x) => x.n === tables.indexOf(t) + 1)) { /* already set to 100% above */ }
+      else {
+        const sw = decl(getStyle(t), 'width'), aw = t.getAttribute('width');
+        const w = pxOf(sw) ?? pxOf(aw);
+        let changed = false;
+        if (w != null && w > 0) {
+          t.removeAttribute('width');
+          const d = getStyle(t).filter(([p]) => p !== 'width' && p !== 'min-width');
+          d.push(['width', Math.min(100, Math.round((w / contentPx) * 1000) / 10) + '%']); writeStyle(t, d); changed = true;
+        }
+        const own = t.querySelectorAll(':scope > col, :scope > colgroup > col');
+        let colW = 0; own.forEach((c) => { colW += pxOf(decl(getStyle(c), 'width')) ?? pxOf(c.getAttribute('width')) ?? 0; });
+        own.forEach((c) => { const cw = pxOf(decl(getStyle(c), 'width')) ?? pxOf(c.getAttribute('width')); if (cw != null && colW) { toPct(c, cw, colW); changed = true; } });
+        for (const row of t.rows) {
+          let rowW = 0; for (const c of row.cells) rowW += pxOf(decl(getStyle(c), 'width')) ?? pxOf(c.getAttribute('width')) ?? 0;
+          for (const c of row.cells) { const cw = pxOf(decl(getStyle(c), 'width')) ?? pxOf(c.getAttribute('width')); if (cw != null && rowW) { toPct(c, cw, rowW); changed = true; } }
+        }
+        if (changed) add(S, 'phoneWidths');
+      }
+      let wrapped = 0;
+      for (const row of t.rows) for (const c of row.cells) {
+        const d = getStyle(c);
+        if (!decl(d, 'overflow-wrap') && !decl(d, 'word-wrap')) { d.push(['overflow-wrap', 'anywhere']); writeStyle(c, d); wrapped++; }
+      }
+      if (wrapped) add(S, 'phoneWrap');
+    });
     [...body.querySelectorAll('img')].forEach((img, idx) => fitImage(img, contentPx, S, idx));
     const SKIP = new Set(['table', 'img', 'td', 'th', 'col', 'colgroup', 'tr', 'tbody', 'thead', 'tfoot', 'figure']);
     for (const el of body.querySelectorAll('*')) {
@@ -784,6 +815,13 @@ input[type="number"] { width: 90px; }
     if (S.longWords) cut.push('Long links can now wrap in ' + plural(S.longWords, 'place') + '.');
     if (S.positioned) cut.push(plural(S.positioned, 'floating text box', 'floating text boxes') + ' put back in line with the text.');
     if (cut.length) groups.push({ cls: 'ok', label: 'Fixed', title: 'Cut off on the right of the PDF', why: 'The A4 page has room for ' + textW + '. Content set wider than that can be cropped.', lines: cut });
+    // 1b. Cut off in the phone app
+    if (S.phoneWidths || S.phoneWrap) {
+      const ph = [];
+      if (S.phoneWidths) ph.push(plural(S.phoneWidths, 'table') + ' had fixed widths in pixels. They now use percentages, so they shrink on a phone and stay the same size on the A4 page.');
+      if (S.phoneWrap) ph.push(plural(S.phoneWrap, 'table') + ' can now break long words onto the next line when a column is too narrow, instead of running off the screen.');
+      groups.push({ cls: 'ok', label: 'Fixed', title: 'Tables cut off on a phone', why: 'The eGuide app shows sections on a screen much narrower than the A4 page.', lines: ph });
+    }
     // 2. PDF won't generate
     const css = [];
     if (S.important) css.push(plural(S.important, '"!important" flag') + ' removed.');
@@ -835,7 +873,7 @@ input[type="number"] { width: 90px; }
     if (!fixed && !checks) {
       statusEl.className = 'status ok'; icon.innerHTML = ICON_OK;
       title.textContent = 'No problems found';
-      sub.textContent = 'This section should save, print and fit the PDF page as it is.';
+      sub.textContent = 'This section should save, print and fit the PDF page. Copy the HTML and paste it into the section’s Source view.';
     } else if (checks) {
       statusEl.className = 'status warn'; icon.innerHTML = ICON_WARN;
       title.textContent = (fixed ? 'Fixed ' + plural(fixed, 'problem') + '. ' : '') + plural(checks, 'thing needs', 'things need') + ' you';
@@ -856,8 +894,8 @@ input[type="number"] { width: 90px; }
       li.append(pill, body); list.append(li);
     }
     $('#kept').hidden = !(fixed || checks);
-    $('#btn-copy').disabled = !(fixed || checks);
-    if (!fixed && !checks) $('#btn-copy').disabled = true;
+    // Copy is always available once there is a result, also when nothing needed fixing.
+    $('#btn-copy').disabled = !state.output;
   }
 
   function updateSummaries() {
@@ -969,7 +1007,8 @@ input[type="number"] { width: 90px; }
   });
   // Word (.docx) and PDF files are turned into HTML in the browser; nothing is uploaded anywhere.
   const LIBS = {
-    mammoth: 'https://cdn.jsdelivr.net/npm/mammoth@1.13.1/mammoth.browser.min.js',
+    jszip: 'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
+    docx: 'https://cdn.jsdelivr.net/npm/docx-preview@0.4.1/dist/docx-preview.min.js',
     pdf: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
     pdfWorker: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js'
   };
@@ -983,10 +1022,124 @@ input[type="number"] { width: 90px; }
     return libCache[url];
   }
   const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  // Word: docx-preview draws the document with its formatting (colours, cell shading, borders, merged
+  // cells, alignment) in a hidden frame. Formatting that comes from Word styles is then written onto each
+  // element, headings become h1-h6, Word lists become real lists, and the library's classes are removed.
   async function docxToHtml(buf) {
-    await loadScript(LIBS.mammoth);
-    const r = await window.mammoth.convertToHtml({ arrayBuffer: buf });
-    return r.value;
+    await loadScript(LIBS.jszip); await loadScript(LIBS.docx);
+    const fr = document.createElement('iframe');
+    fr.setAttribute('aria-hidden', 'true'); fr.tabIndex = -1;
+    fr.style.cssText = 'position:absolute;left:-10000px;top:0;width:1000px;height:800px;border:0;visibility:hidden';
+    document.body.appendChild(fr);
+    try {
+      const d = fr.contentDocument; d.open(); d.write('<!doctype html><html><head></head><body></body></html>'); d.close();
+      const styleHost = d.createElement('div'), host = d.createElement('div'); d.body.append(styleHost, host);
+      await window.docx.renderAsync(buf, host, styleHost, {
+        inWrapper: false, ignoreWidth: true, ignoreHeight: true, ignoreFonts: true, breakPages: false, ignoreLastRenderedPageBreak: true,
+        renderHeaders: false, renderFooters: false, renderFootnotes: false, renderEndnotes: false, renderComments: false,
+        experimental: false, useBase64URL: true
+      });
+      const win = fr.contentWindow;
+      const css = [...styleHost.querySelectorAll('style')].map((s) => s.textContent).join('\n');
+      const arts = [...host.querySelectorAll('section.docx > article')];
+      if (!arts.length) return '';
+      const root = d.createElement('div'); host.append(root);
+      // Table styles colour the header row, banded rows and first/last columns through row and cell
+      // classes. Not every Word file marks them, so mark them by position when they are missing.
+      const MARKS = /\b(first-row|last-row|odd-row|even-row|first-col|last-col|odd-col|even-col)\b/;
+      for (const a of arts) for (const t of a.querySelectorAll('table')) {
+        const tc = t.classList, rows = [...t.rows], hasFirst = tc.contains('first-row'), hasLast = tc.contains('last-row');
+        rows.forEach((tr, ri) => {
+          if (!MARKS.test(tr.className)) {
+            if (ri === 0 && hasFirst) tr.classList.add('first-row');
+            else if (ri === rows.length - 1 && hasLast && rows.length > 1) tr.classList.add('last-row');
+            else tr.classList.add(((ri - (hasFirst ? 1 : 0)) % 2 === 0) ? 'odd-row' : 'even-row');
+          }
+          const cells = [...tr.cells].filter((c) => c.style.display !== 'none');
+          cells.forEach((td, ci) => {
+            if (MARKS.test(td.className)) return;
+            if (ci === 0 && tc.contains('first-col')) td.classList.add('first-col');
+            else if (ci === cells.length - 1 && tc.contains('last-col') && cells.length > 1) td.classList.add('last-col');
+            else td.classList.add(((ci - (tc.contains('first-col') ? 1 : 0)) % 2 === 0) ? 'odd-col' : 'even-col');
+          });
+        });
+      }
+      // Body text font and size: the most used one is left to the eGuide's own default.
+      const fontUse = {};
+      for (const a of arts) for (const s of a.querySelectorAll('span')) {
+        const t = s.textContent.length; if (!t || s.querySelector('span')) continue;
+        const cs = win.getComputedStyle(s); const k = cs.fontFamily + '|' + cs.fontSize; fontUse[k] = (fontUse[k] || 0) + t;
+      }
+      const baseFont = (Object.keys(fontUse).sort((x, y) => fontUse[y] - fontUse[x])[0] || '|').split('|');
+      const TRANSPARENT = /^(transparent|rgba\(0, 0, 0, 0\))$/;
+      const bold = (w) => parseInt(w, 10) >= 600;
+      const inlineFrom = (el, parentCs) => {
+        const cs = win.getComputedStyle(el); const own = el.style; const add = [];
+        const tn = el.localName;
+        if (!own.color && cs.color !== (parentCs ? parentCs.color : 'rgb(0, 0, 0)')) add.push(['color', cs.color]);
+        if (!own.fontWeight && parentCs && bold(cs.fontWeight) !== bold(parentCs.fontWeight)) add.push(['font-weight', bold(cs.fontWeight) ? 'bold' : 'normal']);
+        if (!own.fontStyle && parentCs && cs.fontStyle !== parentCs.fontStyle) add.push(['font-style', cs.fontStyle]);
+        if (tn === 'span' && !el.querySelector('span')) {
+          if (cs.fontFamily !== baseFont[0] && !own.fontFamily) add.push(['font-family', cs.fontFamily]);
+          if (cs.fontSize !== baseFont[1] && !own.fontSize) add.push(['font-size', (Math.round(parseFloat(cs.fontSize) * 0.75 * 2) / 2) + 'pt']);
+        }
+        if (!own.backgroundColor && !TRANSPARENT.test(cs.backgroundColor)) add.push(['background-color', cs.backgroundColor]);
+        if ((tn === 'p' || tn === 'td' || tn === 'th') && !own.textAlign && /^(center|right|justify)$/.test(cs.textAlign)) add.push(['text-align', cs.textAlign]);
+        if (tn === 'td' || tn === 'th' || tn === 'table') {
+          for (const side of ['top', 'right', 'bottom', 'left']) {
+            const w = cs.getPropertyValue('border-' + side + '-width'), st = cs.getPropertyValue('border-' + side + '-style');
+            if (!own.getPropertyValue('border-' + side) && parseFloat(w) > 0 && st !== 'none' && st !== 'hidden') add.push(['border-' + side, w + ' ' + st + ' ' + cs.getPropertyValue('border-' + side + '-color')]);
+          }
+          if (tn === 'td' || tn === 'th') { if (cs.verticalAlign === 'middle' || cs.verticalAlign === 'bottom') { if (!own.verticalAlign) add.push(['vertical-align', cs.verticalAlign]); } }
+        }
+        return { cs, add };
+      };
+      // Read every element's look first (while the classes still apply), then write it.
+      const work = [];
+      const walk = (el, parentCs) => { for (const c of el.children) { const r = inlineFrom(c, parentCs); work.push([c, r.add]); walk(c, r.cs); } };
+      for (const a of arts) walk(a, win.getComputedStyle(a));
+      for (const [el, add] of work) for (const [p, v] of add) el.style.setProperty(p, v);
+      for (const a of arts) root.append(...a.childNodes);
+      // Headings
+      for (const p of [...root.querySelectorAll('p')]) {
+        const m = /\bdocx_(?:heading|berschrift|titre)(\d)\b/i.exec(p.className) || (/\bdocx_title\b/i.test(p.className) ? [0, '1'] : null);
+        if (!m) continue;
+        const h = d.createElement('h' + Math.min(6, Math.max(1, +m[1])));
+        for (const at of [...p.attributes]) h.setAttribute(at.name, at.value);
+        h.append(...p.childNodes); p.replaceWith(h);
+      }
+      // Lists: Word numbering classes docx-num-<list>-<level>; ordered when its marker uses a counter.
+      const TYPE = { decimal: '1', 'lower-alpha': 'a', 'upper-alpha': 'A', 'lower-roman': 'i', 'upper-roman': 'I', 'lower-latin': 'a', 'upper-latin': 'A' };
+      const listOf = (el) => { const m = el && el.localName === 'p' && /\bdocx-num-(\d+)-(\d+)\b/.exec(el.className); return m ? { id: m[1], lvl: +m[2] } : null; };
+      const kindOf = (id, lvl) => { const m = new RegExp('docx-num-' + id + '-' + lvl + ':before\\s*\\{[^}]*counter\\(docx-num-' + id + '-' + lvl + ',\\s*([\\w-]+)').exec(css); return m ? { tag: 'ol', type: TYPE[m[1]] || '1' } : { tag: 'ul' }; };
+      for (let el = root.firstElementChild; el; ) {
+        const info = listOf(el);
+        if (!info) { el = el.nextElementSibling; continue; }
+        const base = info.lvl, stack = []; let anchor = el; let cur = el;
+        const open = (lvl, id) => { const k = kindOf(id, lvl); const l = d.createElement(k.tag); if (k.type && k.type !== '1') l.setAttribute('type', k.type); return l; };
+        const top = open(base, info.id); anchor.before(top); stack.push({ list: top, lvl: base, last: null });
+        while (cur && listOf(cur) && (listOf(cur).id === info.id || listOf(cur).lvl > base)) {
+          const li = listOf(cur); const next = cur.nextElementSibling;
+          while (stack.length > 1 && li.lvl < stack[stack.length - 1].lvl) stack.pop();
+          let s = stack[stack.length - 1];
+          if (li.lvl > s.lvl && s.last) { const sub = open(li.lvl, li.id); s.last.append(sub); stack.push({ list: sub, lvl: li.lvl, last: null }); s = stack[stack.length - 1]; }
+          const item = d.createElement('li');
+          for (const p of ['color', 'font-weight', 'font-style', 'background-color', 'text-align']) if (cur.style.getPropertyValue(p)) item.style.setProperty(p, cur.style.getPropertyValue(p));
+          item.append(...cur.childNodes); s.list.append(item); s.last = item; cur.remove(); cur = next;
+        }
+        el = top.nextElementSibling;
+      }
+      // Remove what only the library needs. Cells hidden by a vertical merge (rowspan) go entirely.
+      for (const td of [...root.querySelectorAll('td, th')]) if (td.style.display === 'none') td.remove();
+      for (const el of root.querySelectorAll('*')) {
+        el.removeAttribute('class');
+        for (const p of ['min-height', 'white-space', 'text-indent', 'margin-inline-start', 'margin-left', 'margin-right', 'margin-top', 'margin-bottom', 'line-height', 'display', 'list-style-type', 'list-style-position', 'overflow-wrap']) el.style.removeProperty(p);
+        if (el.getAttribute('style') === '') el.removeAttribute('style');
+      }
+      for (const s of [...root.querySelectorAll('span')].reverse()) if (!s.attributes.length) s.replaceWith(...s.childNodes);
+      for (const p of [...root.querySelectorAll('p')]) if (!p.textContent.trim() && !p.querySelector('img, table, br')) { p.innerHTML = '&nbsp;'; }
+      return root.innerHTML;
+    } finally { fr.remove(); }
   }
   async function pdfToHtml(buf) {
     await loadScript(LIBS.pdf);
