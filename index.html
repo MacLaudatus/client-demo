@@ -507,9 +507,40 @@ input[type="number"] { width: 90px; }
     }
   }
 
+  /* ---------- Broken quotes inside style="..." ----------
+     Word and the editor can leave font names in double quotes inside a double-quoted style, e.g.
+     style="font-family:"calibri",sans-serif;...". The browser then ends the style at the second quote
+     and turns the rest into a junk attribute, which the editor refuses ("... attribute is not allowed").
+     Inner quotes become single quotes, so the style stays whole. */
+  function repairQuotes(src) {
+    let n = 0, out = '', i = 0;
+    const re = /<[a-z][^<>]*?\sstyle\s*=\s*"/gi; let m;
+    while ((m = re.exec(src))) {
+      const start = m.index + m[0].length;
+      let j = start, inner = 0, val = '', broken = false;
+      for (; j < src.length; j++) {
+        const ch = src[j];
+        if (ch === '"') {
+          const next = src[j + 1];
+          if (inner % 2 === 0 && (next === undefined || /[\s>\/]/.test(next))) break;
+          inner++; broken = true; val += "'"; continue;
+        }
+        val += ch;
+      }
+      if (j >= src.length) break; // no closing quote: leave the rest as it is
+      if (broken) { n++; out += src.slice(i, start) + val; i = j; }
+      re.lastIndex = j + 1;
+    }
+    return { html: out + src.slice(i), n };
+  }
+
   /* ---------- Attributes the editor refuses ---------- */
+  const VALID_ATTR = /^[a-z_][a-z0-9_.:-]*$/i;
   function editorAttrs(body, S) {
-    for (const el of body.querySelectorAll('*')) for (const a of [...el.attributes]) if (/^data-pagination/i.test(a.name)) { el.removeAttribute(a.name); add(S, 'pagination'); }
+    for (const el of body.querySelectorAll('*')) for (const a of [...el.attributes]) {
+      if (/^data-pagination/i.test(a.name)) { el.removeAttribute(a.name); add(S, 'pagination'); }
+      else if (!VALID_ATTR.test(a.name)) { el.removeAttribute(a.name); add(S, 'badAttrs'); }
+    }
   }
 
   /* ---------- Fit to the page ---------- */
@@ -623,6 +654,8 @@ input[type="number"] { width: 90px; }
   function tidy(doc, body, S) {
     for (const s of [...body.querySelectorAll('span')].reverse()) if (!s.attributes.length) unwrap(s);
     for (const el of body.querySelectorAll('[style], [class]')) {
+      // Double quotes inside a style come out as &quot;, which can break again in the editor. Use single quotes.
+      if (el.hasAttribute('style') && el.getAttribute('style').includes('"')) el.setAttribute('style', el.getAttribute('style').replace(/"/g, "'"));
       if (el.hasAttribute('style') && !el.getAttribute('style').trim()) el.removeAttribute('style');
       if (el.hasAttribute('class') && !el.getAttribute('class').trim()) el.removeAttribute('class');
     }
@@ -630,6 +663,7 @@ input[type="number"] { width: 90px; }
 
   function clean(src, contentPx) {
     const S = {};
+    const rq = repairQuotes(src); add(S, 'brokenQuotes', rq.n); src = rq.html;
     const doc = new DOMParser().parseFromString(src, 'text/html');
     add(S, 'scripts', safety(doc));
     const keptCss = [];
@@ -649,7 +683,7 @@ input[type="number"] { width: 90px; }
     return { S, bodyHTML, keptCss, html };
   }
   function beforeParts(src) {
-    const doc = new DOMParser().parseFromString(src, 'text/html');
+    const doc = new DOMParser().parseFromString(repairQuotes(src).html, 'text/html');
     safety(doc);
     const css = []; doc.querySelectorAll('style').forEach((st) => { css.push(st.textContent); st.remove(); });
     return { bodyHTML: doc.body.innerHTML, css };
@@ -758,7 +792,13 @@ input[type="number"] { width: 90px; }
     if (S.transparent) css.push(plural(S.transparent, '"transparent" background') + ' removed. They had no visible effect.');
     if (css.length) groups.push({ cls: 'ok', label: 'Fixed', title: 'PDF fails with "Invalid color value"', why: 'The PDF generator stops on these Word colour codes.', lines: css });
     // 3. Editor won't save
-    if (S.pagination) groups.push({ cls: 'ok', label: 'Fixed', title: 'Editor says an attribute is not allowed', why: 'The eGuide editor refuses to save content with these.', lines: [plural(S.pagination, '"data-pagination-page" attribute') + ' removed.'] });
+    if (S.pagination || S.brokenQuotes || S.badAttrs) {
+      const lines = [];
+      if (S.brokenQuotes) lines.push('Quotes inside the formatting were broken in ' + plural(S.brokenQuotes, 'place') + ' (for example font names like "calibri"). Fixed, and the formatting is kept.');
+      if (S.badAttrs) lines.push(plural(S.badAttrs, 'broken attribute') + ' removed.');
+      if (S.pagination) lines.push(plural(S.pagination, '"data-pagination-page" attribute') + ' removed.');
+      groups.push({ cls: 'ok', label: 'Fixed', title: 'Editor says an attribute is not allowed', why: 'The eGuide editor refuses to save content with these.', lines });
+    }
     // 4. Hidden Word formatting
     if (S.word || S.listItems) {
       const lines = [];
