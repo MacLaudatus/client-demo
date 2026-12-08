@@ -186,7 +186,7 @@ input[type="number"] { width: 90px; }
 
   <ol class="steps" aria-label="How to use it">
     <li><b>Copy the section's HTML</b><span>In the eGuide editor, click <strong>Source</strong>, select all and copy.</span></li>
-    <li><b>Paste it here</b><span>The fixes run as soon as you paste. You can also paste straight from Word.</span></li>
+    <li><b>Paste it here</b><span>The fixes run as soon as you paste. You can also paste straight from Word, or open a Word (.docx), PDF or HTML file.</span></li>
     <li><b>Copy the result back</b><span>Paste it into the same Source view and save the section.</span></li>
   </ol>
 
@@ -198,7 +198,7 @@ input[type="number"] { width: 90px; }
           <span class="badge" id="sample-badge" hidden>Example</span>
           <button class="btn" type="button" id="btn-file">Open file</button>
           <button class="btn" type="button" id="btn-clear">Clear</button>
-          <input type="file" id="file" class="vh" accept=".htm,.html,.txt,text/html" tabindex="-1">
+          <input type="file" id="file" class="vh" accept=".htm,.html,.txt,.docx,.pdf,text/html,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" tabindex="-1">
         </div>
       </div>
       <label for="src" class="vh">Section HTML</label>
@@ -880,7 +880,7 @@ input[type="number"] { width: 90px; }
     $('#sample-badge').hidden = !state.isSample;
     $('#src-hint').textContent = state.isSample
       ? 'This is an example section with common problems. Paste your own section to replace it.'
-      : 'Tip: you can also paste straight from Word, or drop an .html file on the box.';
+      : 'Tip: you can also paste straight from Word, or drop a .docx, .pdf or .html file on the box.';
     if (!src.trim()) {
       last = null; state.output = ''; outEl.textContent = 'Nothing yet.'; $('#code-sum').textContent = ''; $('#preview-sum').textContent = '';
       renderResult(); return;
@@ -927,10 +927,102 @@ input[type="number"] { width: 90px; }
     if (source === html && html !== text) toast('Pasted formatted text as HTML');
     run();
   });
+  // Word (.docx) and PDF files are turned into HTML in the browser; nothing is uploaded anywhere.
+  const LIBS = {
+    mammoth: 'https://cdn.jsdelivr.net/npm/mammoth@1.13.1/mammoth.browser.min.js',
+    pdf: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.min.js',
+    pdfWorker: 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/pdf.worker.min.js'
+  };
+  const libCache = {};
+  function loadScript(url) {
+    if (!libCache[url]) libCache[url] = new Promise((ok, fail) => {
+      const s = document.createElement('script'); s.src = url; s.async = true;
+      s.onload = ok; s.onerror = () => { delete libCache[url]; s.remove(); fail(new Error('Could not load ' + url)); };
+      document.head.appendChild(s);
+    });
+    return libCache[url];
+  }
+  const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  async function docxToHtml(buf) {
+    await loadScript(LIBS.mammoth);
+    const r = await window.mammoth.convertToHtml({ arrayBuffer: buf });
+    return r.value;
+  }
+  async function pdfToHtml(buf) {
+    await loadScript(LIBS.pdf);
+    const lib = window.pdfjsLib; lib.GlobalWorkerOptions.workerSrc = LIBS.pdfWorker;
+    const pdf = await lib.getDocument({ data: buf }).promise;
+    const lines = [];
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const page = await pdf.getPage(n);
+      const tc = await page.getTextContent();
+      const pageLines = [];
+      for (const it of tc.items) {
+        if (!('str' in it)) continue;
+        const y = it.transform[5], x = it.transform[4], size = Math.hypot(it.transform[2], it.transform[3]) || it.height || 0;
+        let ln = pageLines.find((l) => Math.abs(l.y - y) < Math.max(2, size * 0.4));
+        if (!ln) { ln = { y, size: 0, parts: [], page: n }; pageLines.push(ln); }
+        ln.parts.push({ x, str: it.str, w: it.width || 0 }); ln.size = Math.max(ln.size, size);
+      }
+      pageLines.sort((a, b) => b.y - a.y);
+      for (const l of pageLines) {
+        l.parts.sort((a, b) => a.x - b.x);
+        let txt = '', end = null;
+        for (const p of l.parts) { if (end !== null && p.x - end > l.size * 0.15 && !/\s$/.test(txt) && !/^\s/.test(p.str)) txt += ' '; txt += p.str; end = p.x + p.w; }
+        l.text = txt.replace(/\s+/g, ' ').trim();
+        if (l.text) lines.push(l);
+      }
+      page.cleanup();
+    }
+    if (!lines.length) throw new Error('no-text');
+    // Body size = the most common line size; bigger lines become headings.
+    const count = {}; for (const l of lines) { const k = Math.round(l.size); count[k] = (count[k] || 0) + l.text.length; }
+    const body = +Object.keys(count).sort((a, b) => count[b] - count[a])[0];
+    const out = []; let para = null;
+    const flush = () => { if (para) { out.push('<p>' + escHtml(para.text) + '</p>'); para = null; } };
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i], prev = lines[i - 1];
+      const r = l.size / body;
+      if (r >= 1.15 && l.text.length < 200) {
+        flush();
+        const tag = r >= 1.6 ? 'h1' : r >= 1.3 ? 'h2' : 'h3';
+        const last = out[out.length - 1];
+        if (prev && prev.page === l.page && Math.round(prev.size) === Math.round(l.size) && last && last.startsWith('<' + tag + '>') && prev.y - l.y < l.size * 1.6)
+          out[out.length - 1] = last.replace('</' + tag + '>', ' ' + escHtml(l.text) + '</' + tag + '>');
+        else out.push('<' + tag + '>' + escHtml(l.text) + '</' + tag + '>');
+        continue;
+      }
+      const gap = prev && prev.page === l.page ? prev.y - l.y : Infinity;
+      const bullet = /^([•▪●◦‣\-–]|\d+[.)])\s/.test(l.text);
+      const newPara = !para || bullet || gap > l.size * 1.7 || (prev && prev.page !== l.page && /[.:!?]$/.test(para.text));
+      if (newPara) { flush(); para = { text: l.text }; }
+      else para.text = para.text.endsWith('-') && !para.text.endsWith(' -') ? para.text.slice(0, -1) + l.text : para.text + ' ' + l.text;
+    }
+    flush();
+    return out.join('\n');
+  }
   async function readFile(f) {
     const name = f.name || '';
-    if (/\.docx?$/i.test(name)) { toast('Word files can’t be read here. Copy from Word and paste instead.'); return; }
-    if (!/\.(html?|txt)$/i.test(name) && !/^text\//.test(f.type || '')) { toast('Open an .html, .htm or .txt file.'); return; }
+    if (/\.doc$/i.test(name)) { toast('Old .doc files can’t be read. In Word, save it as .docx and open that.'); return; }
+    if (/\.docx$/i.test(name) || /\.pdf$/i.test(name) || f.type === 'application/pdf') {
+      const isPdf = !/\.docx$/i.test(name);
+      toast('Reading ' + name + '…');
+      let html;
+      try { html = isPdf ? await pdfToHtml(await f.arrayBuffer()) : await docxToHtml(await f.arrayBuffer()); }
+      catch (e) {
+        const msg = String(e && e.message || e);
+        if (/^Could not load/.test(msg)) toast('The ' + (isPdf ? 'PDF' : 'Word') + ' reader could not load. Check the internet connection and try again.');
+        else if (msg === 'no-text') toast('This PDF has no text to read. It is probably a scan.');
+        else if (/password/i.test(msg)) toast('This PDF is password protected. Remove the password and try again.');
+        else toast('The file could not be read.');
+        return;
+      }
+      if (!html.trim()) { toast('No content found in ' + name + '.'); return; }
+      srcEl.value = html; state.isSample = false; state.fileName = name;
+      toast(isPdf ? 'Opened ' + name + '. Text and headings only: check tables and pictures.' : 'Opened ' + name);
+      run(); return;
+    }
+    if (!/\.(html?|txt)$/i.test(name) && !/^text\//.test(f.type || '')) { toast('Open a .docx, .pdf, .html, .htm or .txt file.'); return; }
     const u8 = new Uint8Array(await f.arrayBuffer());
     let enc = 'utf-8';
     if (u8[0] === 0xFF && u8[1] === 0xFE) enc = 'utf-16le';
