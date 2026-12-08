@@ -117,6 +117,16 @@ textarea#src.drag { border-color: var(--link); box-shadow: var(--focus); }
 .status h2 { font-size: 19px; }
 .status p { font-size: 14px; color: var(--muted); }
 .status.ok { background: var(--ok-bg); } .status.ok .icon { background: var(--ok-dot); color: #fff; } .status.ok h2 { color: var(--ok-fg); }
+.source-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 10px; font-size: 14px; color: var(--muted); }
+.source-line b { color: var(--fg); font-weight: 700; overflow-wrap: anywhere; }
+.source-line .src-kind { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--info-fg); background: var(--info-bg); padding: 3px 8px; border-radius: var(--pill); }
+.status.busy .icon { background: var(--border); color: var(--heading); }
+.status.busy .icon svg { animation: spin 0.9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.status.bad { background: var(--bad-bg); } .status.bad .icon { background: var(--bad-dot); color: #fff; } .status.bad h2 { color: var(--bad-fg); }
+.card.fresh { animation: fresh 1.6s ease-out; }
+@keyframes fresh { 0% { box-shadow: 0 0 0 3px var(--brand); } 100% { box-shadow: 0 0 0 3px transparent; } }
+textarea#src.busy { opacity: 0.55; }
 .status.warn { background: var(--warn-bg); } .status.warn .icon { background: var(--warn-dot); color: #fff; } .status.warn h2 { color: var(--warn-fg); }
 
 .groups { list-style: none; margin: 0; padding: 0; display: grid; }
@@ -206,7 +216,8 @@ input[type="number"] { width: 90px; }
       <p class="hint" id="src-hint">Word (.docx) gives the most exact result. From a PDF, tables, colours and pictures are rebuilt from the page, so check them. Old .doc files: save them as .docx first.</p>
     </div>
 
-    <div class="card" aria-live="polite">
+    <div class="card" id="result-card" aria-live="polite">
+      <p class="source-line" id="source-line" hidden></p>
       <div class="status" id="status">
         <span class="icon" id="status-icon" aria-hidden="true"></span>
         <h2 id="status-title">Paste a section or open a file to check it</h2>
@@ -283,7 +294,7 @@ input[type="number"] { width: 90px; }
   const MM = 96 / 25.4;
   const PAGES = { 'a4-p': { name: 'A4 portrait', w: 210, h: 297 }, 'a4-l': { name: 'A4 landscape', w: 297, h: 210 } };
   const PREF_KEY = 'eguide-cleaner-prefs-v2';
-  const state = { page: 'a4-p', margin: 20, isSample: false, fileName: '', output: '' };
+  const state = { page: 'a4-p', margin: 20, isSample: false, fileName: '', output: '', loadedAt: null, busy: false };
   try {
     const saved = JSON.parse(localStorage.getItem(PREF_KEY) || 'null');
     if (saved && PAGES[saved.page]) state.page = saved.page;
@@ -851,6 +862,8 @@ input[type="number"] { width: 90px; }
   function setPill(el, cls, text) { el.className = 'pill' + (cls ? ' ' + cls : ''); el.textContent = text; }
   const ICON_OK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
   const ICON_WARN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5"/><path d="M12 17h.01"/></svg>';
+  const ICON_BUSY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><path d="M12 3a9 9 0 1 0 9 9"/></svg>';
+  const ICON_ERR = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>';
   const ICON_IDLE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>';
 
   function buildGroups(S, mA, g) {
@@ -912,7 +925,9 @@ input[type="number"] { width: 90px; }
 
   function renderResult() {
     const statusEl = $('#status'), icon = $('#status-icon'), title = $('#status-title'), sub = $('#status-sub'), list = $('#groups');
+    if (state.busy) return; // a file is being read: its "Reading" message stays until the result is ready
     list.replaceChildren();
+    renderSourceLine();
     if (!last) {
       statusEl.className = 'status'; icon.innerHTML = ICON_IDLE;
       title.textContent = 'Paste a section or open a file to check it'; sub.textContent = 'The result shows here.';
@@ -948,6 +963,42 @@ input[type="number"] { width: 90px; }
     // Copy is always available once there is a result, also when nothing needed fixing.
     $('#btn-copy').disabled = !state.output;
   }
+
+  // Which document the result belongs to, so a new file is never confused with the previous one.
+  function renderSourceLine() {
+    const el = $('#source-line'); el.replaceChildren();
+    if (!last || state.isSample) { el.hidden = true; return; }
+    const kind = document.createElement('span'); kind.className = 'src-kind';
+    const name = state.fileName || '';
+    kind.textContent = /\.docx$/i.test(name) ? 'Word' : /\.pdf$/i.test(name) ? 'PDF' : name ? 'HTML file' : 'Pasted';
+    const b = document.createElement('b'); b.textContent = name || 'HTML pasted or typed in the box';
+    const t = state.loadedAt ? state.loadedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+    el.append('Result for', kind, b);
+    if (t) el.append((name ? 'opened at ' : 'at ') + t);
+    el.hidden = false;
+  }
+  // While a file is read: the previous result is cleared at once and the file's name is shown.
+  function showBusy(name) {
+    state.busy = true;
+    last = null; state.output = ''; outEl.textContent = 'Reading ' + name + '…'; $('#code-sum').textContent = ''; $('#preview-sum').textContent = '';
+    srcEl.value = ''; srcEl.classList.add('busy'); srcEl.readOnly = true; srcEl.dataset.ph = srcEl.dataset.ph || srcEl.placeholder; srcEl.placeholder = 'Reading ' + name + '…';
+    $('#groups').replaceChildren(); $('#kept').hidden = true; $('#btn-copy').disabled = true;
+    const el = $('#source-line'); el.replaceChildren(); el.append('Opening', Object.assign(document.createElement('b'), { textContent: name })); el.hidden = false;
+    $('#status').className = 'status busy'; $('#status-icon').innerHTML = ICON_BUSY;
+    $('#status-title').textContent = 'Reading ' + name + '…';
+    $('#status-sub').textContent = 'This takes a few seconds. The previous result has been cleared.';
+  }
+  function endBusy() { state.busy = false; srcEl.classList.remove('busy'); srcEl.readOnly = false; if (srcEl.dataset.ph) srcEl.placeholder = srcEl.dataset.ph; }
+  function showFileError(name, msg) {
+    endBusy(); last = null; state.output = ''; state.fileName = name; outEl.textContent = 'Nothing yet.';
+    renderResult();
+    const el = $('#source-line'); el.replaceChildren(); el.append('Could not open', Object.assign(document.createElement('b'), { textContent: name })); el.hidden = false;
+    $('#status').className = 'status bad'; $('#status-icon').innerHTML = ICON_ERR;
+    $('#status-title').textContent = 'Could not open ' + name;
+    $('#status-sub').textContent = msg;
+    toast(msg);
+  }
+  function flashResult() { const c = $('#result-card'); c.classList.remove('fresh'); void c.offsetWidth; c.classList.add('fresh'); }
 
   function updateSummaries() {
     geo = geometry();
@@ -1039,23 +1090,24 @@ input[type="number"] { width: 90px; }
     if (!state.output) return;
     let p;
     try { p = navigator.clipboard.writeText(state.output); } catch (e) { p = Promise.reject(e); }
-    p.then(() => toast('Copied. Paste it into the section’s Source view and save.'))
+    p.then(() => toast('Copied' + (state.fileName ? ' the result for ' + state.fileName : '') + '. Paste it into the section’s Source view and save.'))
       .catch(() => { const d = $('#d-code'); d.open = true; const r = document.createRange(); r.selectNodeContents(outEl); const s = getSelection(); s.removeAllRanges(); s.addRange(r); outEl.focus(); toast('Selected below. Press Ctrl+C (⌘C on Mac) to copy.'); });
   });
 
   // Input
-  srcEl.addEventListener('input', () => { state.isSample = false; state.fileName = ''; runSoon(); });
+  srcEl.addEventListener('input', () => { if (state.busy) return; state.isSample = false; state.fileName = ''; state.loadedAt = new Date(); runSoon(); });
   srcEl.addEventListener('focus', () => { if (state.isSample) srcEl.select(); });
   srcEl.addEventListener('paste', (e) => {
+    if (state.busy) { e.preventDefault(); return; }
     const cd = e.clipboardData; if (!cd) return;
     const html = cd.getData('text/html'), text = cd.getData('text/plain');
     const replaceAll = state.isSample;
     const source = !html || /<\/?[a-z][^>]*>/i.test(text) ? text : html;
     e.preventDefault();
     if (replaceAll) srcEl.value = source; else srcEl.setRangeText(source, srcEl.selectionStart, srcEl.selectionEnd, 'end');
-    state.isSample = false; state.fileName = '';
+    state.isSample = false; state.fileName = ''; state.loadedAt = new Date();
     if (source === html && html !== text) toast('Pasted formatted text as HTML');
-    run();
+    run(); flashResult();
   });
   // Word (.docx) and PDF files are turned into HTML in the browser; nothing is uploaded anywhere.
   const LIBS = {
@@ -2749,43 +2801,52 @@ input[type="number"] { width: 90px; }
     if (!html || !new DOMParser().parseFromString(html, 'text/html').body.textContent.trim()) throw new Error('no-text');
     return wholeWordColumns(html);
   }
+  let readToken = 0;
   async function readFile(f) {
-    const name = f.name || '';
-    if (/\.doc$/i.test(name)) { toast('Old .doc files can’t be read. In Word, save it as .docx and open that.'); return; }
+    const name = f.name || 'file';
+    const token = ++readToken; // a file opened later wins over one still being read
+    if (/\.doc$/i.test(name)) { showFileError(name, 'Old .doc files can’t be read. In Word, save it as .docx and open that.'); return; }
+    let html;
     if (/\.docx$/i.test(name) || /\.pdf$/i.test(name) || f.type === 'application/pdf') {
       const isPdf = !/\.docx$/i.test(name);
-      toast('Reading ' + name + '…');
-      let html;
+      showBusy(name);
       try { html = isPdf ? await pdfToHtml(await f.arrayBuffer()) : await docxToHtml(await f.arrayBuffer()); }
       catch (e) {
+        if (token !== readToken) return;
         if (window.console) console.error('File reader error:', e);
         const msg = String(e && e.message || e);
-        if (/^Could not load/.test(msg)) toast('The ' + (isPdf ? 'PDF' : 'Word') + ' reader could not load. Check the internet connection and try again.');
-        else if (msg === 'no-text') toast('This PDF has no text to read. It is probably a scan.');
-        else if (/password/i.test(msg)) toast('This PDF is password protected. Remove the password and try again.');
-        else toast('The file could not be read.');
+        if (/^Could not load/.test(msg)) showFileError(name, 'The ' + (isPdf ? 'PDF' : 'Word') + ' reader could not load. Check the internet connection and try again.');
+        else if (msg === 'no-text') showFileError(name, 'This PDF has no text to read. It is probably a scan.');
+        else if (/password/i.test(msg)) showFileError(name, 'This PDF is password protected. Remove the password and try again.');
+        else showFileError(name, 'The file could not be read.');
         return;
       }
-      if (!html.trim()) { toast('No content found in ' + name + '.'); return; }
-      srcEl.value = html; state.isSample = false; state.fileName = name;
+      if (token !== readToken) return;
+      if (!html.trim()) { showFileError(name, 'No content found in ' + name + '.'); return; }
       toast(isPdf ? 'Opened ' + name + '. Compare the result with the PDF before saving.' : 'Opened ' + name);
-      run(); return;
+    } else {
+      if (!/\.(html?|txt)$/i.test(name) && !/^text\//.test(f.type || '')) { showFileError(name, 'Open a .docx, .pdf, .html, .htm or .txt file.'); return; }
+      showBusy(name);
+      const u8 = new Uint8Array(await f.arrayBuffer());
+      if (token !== readToken) return;
+      let enc = 'utf-8';
+      if (u8[0] === 0xFF && u8[1] === 0xFE) enc = 'utf-16le';
+      else if (u8[0] === 0xFE && u8[1] === 0xFF) enc = 'utf-16be';
+      else { const m = new TextDecoder('windows-1252').decode(u8.subarray(0, 4096)).match(/charset\s*=\s*["']?([\w-]+)/i); if (m) enc = m[1].toLowerCase(); }
+      try { html = new TextDecoder(enc).decode(u8); } catch (e) { html = new TextDecoder('utf-8').decode(u8); }
+      toast('Opened ' + name);
     }
-    if (!/\.(html?|txt)$/i.test(name) && !/^text\//.test(f.type || '')) { toast('Open a .docx, .pdf, .html, .htm or .txt file.'); return; }
-    const u8 = new Uint8Array(await f.arrayBuffer());
-    let enc = 'utf-8';
-    if (u8[0] === 0xFF && u8[1] === 0xFE) enc = 'utf-16le';
-    else if (u8[0] === 0xFE && u8[1] === 0xFF) enc = 'utf-16be';
-    else { const m = new TextDecoder('windows-1252').decode(u8.subarray(0, 4096)).match(/charset\s*=\s*["']?([\w-]+)/i); if (m) enc = m[1].toLowerCase(); }
-    let text; try { text = new TextDecoder(enc).decode(u8); } catch (e) { text = new TextDecoder('utf-8').decode(u8); }
-    srcEl.value = text; state.isSample = false; state.fileName = name; toast('Opened ' + name); run();
+    endBusy();
+    srcEl.value = html; state.isSample = false; state.fileName = name; state.loadedAt = new Date();
+    run(); flashResult();
   }
   $('#btn-file').addEventListener('click', () => $('#file').click());
-  $('#file').addEventListener('change', (e) => { const f = e.target.files && e.target.files[0]; if (f) readFile(f).catch(() => toast('The file could not be read.')); e.target.value = ''; });
+  const openFile = (f) => readFile(f).catch(() => showFileError(f.name || 'file', 'The file could not be read.'));
+  $('#file').addEventListener('change', (e) => { const f = e.target.files && e.target.files[0]; if (f) openFile(f); e.target.value = ''; });
   srcEl.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); srcEl.classList.add('drag'); } });
   srcEl.addEventListener('dragleave', () => srcEl.classList.remove('drag'));
-  srcEl.addEventListener('drop', (e) => { srcEl.classList.remove('drag'); const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) { e.preventDefault(); readFile(f).catch(() => toast('The file could not be read.')); } });
-  $('#btn-clear').addEventListener('click', () => { srcEl.value = ''; state.isSample = false; state.fileName = ''; run(); srcEl.focus(); });
+  srcEl.addEventListener('drop', (e) => { srcEl.classList.remove('drag'); const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) { e.preventDefault(); openFile(f); } });
+  $('#btn-clear').addEventListener('click', () => { readToken++; endBusy(); srcEl.value = ''; state.isSample = false; state.fileName = ''; state.loadedAt = null; run(); srcEl.focus(); });
 
   // Settings
   const pageSel = $('#page-size'), marginIn = $('#margin');
