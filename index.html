@@ -615,15 +615,21 @@ input[type="number"] { width: 90px; }
       if (S.tableList.some((x) => x.n === tables.indexOf(t) + 1)) { /* already set to 100% above */ }
       else {
         const sw = decl(getStyle(t), 'width'), aw = t.getAttribute('width');
-        const w = pxOf(sw) ?? pxOf(aw);
+        const own = t.querySelectorAll(':scope > col, :scope > colgroup > col');
+        let colW = 0; own.forEach((c) => { colW += pxOf(decl(getStyle(c), 'width')) ?? pxOf(c.getAttribute('width')) ?? 0; });
+        let row0W = 0; if (t.rows[0]) for (const c of t.rows[0].cells) row0W += pxOf(decl(getStyle(c), 'width')) ?? pxOf(c.getAttribute('width')) ?? 0;
+        // The table's own pixel width, or else the width its columns add up to. Without this, columns
+        // turned into percentages of a table with no width would shrink the table to its text.
+        const hasPct = /%\s*$/.test(sw || '') || /%\s*$/.test(aw || '');
+        const w = hasPct ? null : (pxOf(sw) ?? pxOf(aw) ?? (colW || row0W || null));
         let changed = false;
         if (w != null && w > 0) {
           t.removeAttribute('width');
           const d = getStyle(t).filter(([p]) => p !== 'width' && p !== 'min-width');
-          d.push(['width', Math.min(100, Math.round((w / contentPx) * 1000) / 10) + '%']); writeStyle(t, d); changed = true;
+          // A table inside a table cell fills that cell; a percentage of the page would be wrong there.
+          const nested = !!(t.parentElement && t.parentElement.closest('table'));
+          d.push(['width', nested ? '100%' : Math.min(100, Math.round((w / contentPx) * 1000) / 10) + '%']); writeStyle(t, d); changed = true;
         }
-        const own = t.querySelectorAll(':scope > col, :scope > colgroup > col');
-        let colW = 0; own.forEach((c) => { colW += pxOf(decl(getStyle(c), 'width')) ?? pxOf(c.getAttribute('width')) ?? 0; });
         own.forEach((c) => { const cw = pxOf(decl(getStyle(c), 'width')) ?? pxOf(c.getAttribute('width')); if (cw != null && colW) { toPct(c, cw, colW); changed = true; } });
         for (const row of t.rows) {
           let rowW = 0; for (const c of row.cells) rowW += pxOf(decl(getStyle(c), 'width')) ?? pxOf(c.getAttribute('width')) ?? 0;
@@ -1063,6 +1069,9 @@ input[type="number"] { width: 90px; }
             else td.classList.add(((ci - (tc.contains('first-col') ? 1 : 0)) % 2 === 0) ? 'odd-col' : 'even-col');
           });
         });
+        // Word's "banded rows / banded columns" switches. The library ignores them, so apply them here.
+        if (tc.contains('no-hband')) for (const tr of rows) tr.classList.remove('odd-row', 'even-row');
+        if (tc.contains('no-vband')) for (const tr of rows) for (const td of tr.cells) td.classList.remove('odd-col', 'even-col');
       }
       // Body text font and size: the most used one is left to the eGuide's own default.
       const fontUse = {};
@@ -1084,13 +1093,19 @@ input[type="number"] { width: 90px; }
           if (cs.fontSize !== baseFont[1] && !own.fontSize) add.push(['font-size', (Math.round(parseFloat(cs.fontSize) * 0.75 * 2) / 2) + 'pt']);
         }
         if (!own.backgroundColor && !TRANSPARENT.test(cs.backgroundColor)) add.push(['background-color', cs.backgroundColor]);
+        // Paragraph spacing inside table cells is part of how the table looks (styled tables often use none).
+        if (tn === 'p' && el.closest('td, th')) { add.push(['margin-top', cs.marginTop]); add.push(['margin-bottom', cs.marginBottom]); }
         if ((tn === 'p' || tn === 'td' || tn === 'th') && !own.textAlign && /^(center|right|justify)$/.test(cs.textAlign)) add.push(['text-align', cs.textAlign]);
         if (tn === 'td' || tn === 'th' || tn === 'table') {
           for (const side of ['top', 'right', 'bottom', 'left']) {
             const w = cs.getPropertyValue('border-' + side + '-width'), st = cs.getPropertyValue('border-' + side + '-style');
             if (!own.getPropertyValue('border-' + side) && parseFloat(w) > 0 && st !== 'none' && st !== 'hidden') add.push(['border-' + side, w + ' ' + st + ' ' + cs.getPropertyValue('border-' + side + '-color')]);
           }
-          if (tn === 'td' || tn === 'th') { if (cs.verticalAlign === 'middle' || cs.verticalAlign === 'bottom') { if (!own.verticalAlign) add.push(['vertical-align', cs.verticalAlign]); } }
+          if (tn === 'td' || tn === 'th') {
+            if (!own.verticalAlign && /^(top|middle|bottom)$/.test(cs.verticalAlign)) add.push(['vertical-align', cs.verticalAlign]);
+            if (!own.padding) { const pd = ['top', 'right', 'bottom', 'left'].map((s) => cs.getPropertyValue('padding-' + s)); if (pd.some((v) => parseFloat(v) > 0)) add.push(['padding', pd.join(' ')]); }
+          }
+          if (tn === 'table' && cs.borderCollapse === 'collapse' && !own.borderCollapse) add.push(['border-collapse', 'collapse']);
         }
         return { cs, add };
       };
@@ -1112,7 +1127,10 @@ input[type="number"] { width: 90px; }
       const TYPE = { decimal: '1', 'lower-alpha': 'a', 'upper-alpha': 'A', 'lower-roman': 'i', 'upper-roman': 'I', 'lower-latin': 'a', 'upper-latin': 'A' };
       const listOf = (el) => { const m = el && el.localName === 'p' && /\bdocx-num-(\d+)-(\d+)\b/.exec(el.className); return m ? { id: m[1], lvl: +m[2] } : null; };
       const kindOf = (id, lvl) => { const m = new RegExp('docx-num-' + id + '-' + lvl + ':before\\s*\\{[^}]*counter\\(docx-num-' + id + '-' + lvl + ',\\s*([\\w-]+)').exec(css); return m ? { tag: 'ol', type: TYPE[m[1]] || '1' } : { tag: 'ul' }; };
-      for (let el = root.firstElementChild; el; ) {
+      // Lists can sit anywhere, also inside table cells: handle every container that holds list paragraphs.
+      const listParents = [...new Set([...root.querySelectorAll('p')].filter((p) => listOf(p)).map((p) => p.parentElement))];
+      for (const parent of listParents)
+      for (let el = parent.firstElementChild; el; ) {
         const info = listOf(el);
         if (!info) { el = el.nextElementSibling; continue; }
         const base = info.lvl, stack = []; let anchor = el; let cur = el;
@@ -1129,11 +1147,15 @@ input[type="number"] { width: 90px; }
         }
         el = top.nextElementSibling;
       }
+      // Lists in table cells: use Word's indent (18 pt) rather than the browser's wider default,
+      // which leaves little room for text in a narrow column on a phone.
+      for (const l of root.querySelectorAll('td > ul, td > ol, th > ul, th > ol, li > ul, li > ol')) if (l.closest('td, th')) { l.style.paddingLeft = '18pt'; l.style.marginTop = '0'; l.style.marginBottom = '0'; }
       // Remove what only the library needs. Cells hidden by a vertical merge (rowspan) go entirely.
       for (const td of [...root.querySelectorAll('td, th')]) if (td.style.display === 'none') td.remove();
       for (const el of root.querySelectorAll('*')) {
         el.removeAttribute('class');
-        for (const p of ['min-height', 'white-space', 'text-indent', 'margin-inline-start', 'margin-left', 'margin-right', 'margin-top', 'margin-bottom', 'line-height', 'display', 'list-style-type', 'list-style-position', 'overflow-wrap']) el.style.removeProperty(p);
+        const keepSpacing = /^(p|ul|ol)$/.test(el.localName) && !!el.closest('td, th');
+        for (const p of ['min-height', 'white-space', 'text-indent', 'margin-inline-start', 'margin-left', 'margin-right', 'margin-top', 'margin-bottom', 'line-height', 'display', 'list-style-type', 'list-style-position', 'overflow-wrap']) if (!(keepSpacing && (p === 'margin-top' || p === 'margin-bottom'))) el.style.removeProperty(p);
         if (el.getAttribute('style') === '') el.removeAttribute('style');
       }
       for (const s of [...root.querySelectorAll('span')].reverse()) if (!s.attributes.length) s.replaceWith(...s.childNodes);
