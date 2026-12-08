@@ -185,9 +185,9 @@ input[type="number"] { width: 90px; }
   </header>
 
   <ol class="steps" aria-label="How to use it">
-    <li><b>Copy the section's HTML</b><span>In the eGuide editor, click <strong>Source</strong>, select all and copy.</span></li>
-    <li><b>Paste it here</b><span>The fixes run as soon as you paste. You can also paste straight from Word, or open a Word (.docx), PDF or HTML file.</span></li>
-    <li><b>Copy the result back</b><span>Paste it into the same Source view and save the section.</span></li>
+    <li><b>Get the content</b><span>Copy the section's HTML from the eGuide editor: click <strong>Source</strong>, select all and copy. Or use the client's Word (.docx) or PDF file.</span></li>
+    <li><b>Add it here</b><span>Paste into the box, drag a file onto it, or click <strong>Open Word, PDF or HTML</strong>. The fixes run straight away.</span></li>
+    <li><b>Copy the result back</b><span>Click <strong>Copy cleaned HTML</strong>, paste it into the section's <strong>Source</strong> view and save.</span></li>
   </ol>
 
   <section class="main">
@@ -196,20 +196,20 @@ input[type="number"] { width: 90px; }
         <h2>Section HTML</h2>
         <div class="toolbar">
           <span class="badge" id="sample-badge" hidden>Example</span>
-          <button class="btn" type="button" id="btn-file">Open file</button>
+          <button class="btn" type="button" id="btn-file" title="Open a Word (.docx), PDF or HTML file">Open Word, PDF or HTML</button>
           <button class="btn" type="button" id="btn-clear">Clear</button>
           <input type="file" id="file" class="vh" accept=".htm,.html,.txt,.docx,.pdf,text/html,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" tabindex="-1">
         </div>
       </div>
       <label for="src" class="vh">Section HTML</label>
-      <textarea id="src" spellcheck="false" placeholder="Paste the section HTML from the editor's Source view here, or open a Word (.docx), PDF or HTML file."></textarea>
-      <p class="hint" id="src-hint">Tip: you can also paste straight from Word, or drop a .docx, .pdf or .html file on the box.</p>
+      <textarea id="src" spellcheck="false" placeholder="Paste the section HTML here, or drag a Word (.docx), PDF or HTML file onto this box."></textarea>
+      <p class="hint" id="src-hint">Word (.docx) keeps tables, colours and lists. PDF gives text and headings only, so use the Word file when there are tables. Old .doc files: save them as .docx first.</p>
     </div>
 
     <div class="card" aria-live="polite">
       <div class="status" id="status">
         <span class="icon" id="status-icon" aria-hidden="true"></span>
-        <h2 id="status-title">Paste a section to check it</h2>
+        <h2 id="status-title">Paste a section or open a file to check it</h2>
         <p id="status-sub">Nothing to show yet.</p>
       </div>
       <button class="btn btn-primary" type="button" id="btn-copy" disabled>
@@ -870,7 +870,7 @@ input[type="number"] { width: 90px; }
     list.replaceChildren();
     if (!last) {
       statusEl.className = 'status'; icon.innerHTML = ICON_IDLE;
-      title.textContent = 'Paste a section to check it'; sub.textContent = 'The result shows here.';
+      title.textContent = 'Paste a section or open a file to check it'; sub.textContent = 'The result shows here.';
       $('#btn-copy').disabled = true; $('#kept').hidden = true; return;
     }
     const groups = buildGroups(last.res.S, last.mA, geo);
@@ -964,7 +964,7 @@ input[type="number"] { width: 90px; }
     $('#sample-badge').hidden = !state.isSample;
     $('#src-hint').textContent = state.isSample
       ? 'This is an example section with common problems. Paste your own section to replace it.'
-      : 'Tip: you can also paste straight from Word, or drop a .docx, .pdf or .html file on the box.';
+      : 'Word (.docx) keeps tables, colours and lists. PDF gives text and headings only, so use the Word file when there are tables. Old .doc files: save them as .docx first.';
     if (!src.trim()) {
       last = null; state.output = ''; outEl.textContent = 'Nothing yet.'; $('#code-sum').textContent = ''; $('#preview-sum').textContent = '';
       renderResult(); return;
