@@ -203,7 +203,7 @@ input[type="number"] { width: 90px; }
       </div>
       <label for="src" class="vh">Section HTML</label>
       <textarea id="src" spellcheck="false" placeholder="Paste the section HTML here, or drag a Word (.docx), PDF or HTML file onto this box."></textarea>
-      <p class="hint" id="src-hint">Word (.docx) keeps tables, colours and lists. PDF gives text and headings only, so use the Word file when there are tables. Old .doc files: save them as .docx first.</p>
+      <p class="hint" id="src-hint">Word (.docx) gives the most exact result. From a PDF, tables, colours and pictures are rebuilt from the page, so check them. Old .doc files: save them as .docx first.</p>
     </div>
 
     <div class="card" aria-live="polite">
@@ -548,7 +548,7 @@ input[type="number"] { width: 90px; }
   function toPct(el, w, total) {
     el.removeAttribute('width');
     const d = getStyle(el).filter(([p]) => p !== 'width' && p !== 'min-width');
-    d.push(['width', (Math.round((w / total) * 1000) / 10) + '%']); writeStyle(el, d);
+    d.push(['width', (Math.round((w / total) * 10000) / 100) + '%']); writeStyle(el, d);
   }
   // Room a picture really has: the page text width, narrowed by the table cells, image boxes,
   // lists and indents around it. Percentages are applied from the outside in.
@@ -964,7 +964,7 @@ input[type="number"] { width: 90px; }
     $('#sample-badge').hidden = !state.isSample;
     $('#src-hint').textContent = state.isSample
       ? 'This is an example section with common problems. Paste your own section to replace it.'
-      : 'Word (.docx) keeps tables, colours and lists. PDF gives text and headings only, so use the Word file when there are tables. Old .doc files: save them as .docx first.';
+      : 'Word (.docx) gives the most exact result. From a PDF, tables, colours and pictures are rebuilt from the page, so check them. Old .doc files: save them as .docx first.';
     if (!src.trim()) {
       last = null; state.output = ''; outEl.textContent = 'Nothing yet.'; $('#code-sum').textContent = ''; $('#preview-sum').textContent = '';
       renderResult(); return;
@@ -1028,11 +1028,255 @@ input[type="number"] { width: 90px; }
     return libCache[url];
   }
   const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  // Word: docx-preview draws the document with its formatting (colours, cell shading, borders, merged
-  // cells, alignment) in a hidden frame. Formatting that comes from Word styles is then written onto each
-  // element, headings become h1-h6, Word lists become real lists, and the library's classes are removed.
+  // ---------- Word (.docx) ----------
+  // 1. The Word file is tidied first (prepareDocx): rows Word hides with a tiny fixed height are dropped,
+  //    floating text boxes and pictures become normal content (kept to the right when they float there),
+  //    East Asian font settings stop overriding the normal font, and empty lines keep their size.
+  // 2. docx-preview draws the document with its formatting in a hidden frame.
+  // 3. The look of every element (fonts, sizes, colours, shading, borders, spacing, line height, indents)
+  //    is written onto the element itself, headings become h1-h6, Word lists become real lists, and the
+  //    library's classes are removed, so the HTML looks the same wherever it is pasted.
+  const WNS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  const WPNS = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
+  const ANS = 'http://schemas.openxmlformats.org/drawingml/2006/main';
+  const MCNS = 'http://schemas.openxmlformats.org/markup-compatibility/2006';
+  const FLOAT_START = '⟦CLAUDE-FLOAT:', FLOAT_END = '⟦CLAUDE-FLOAT-END⟧';
+  const kids = (el, local, ns = WNS) => el ? [...el.children].filter((c) => c.localName === local && c.namespaceURI === ns) : [];
+  const kid = (el, local, ns = WNS) => kids(el, local, ns)[0] || null;
+  const desc = (el, local, ns = WNS) => el ? [...el.getElementsByTagNameNS(ns, local)] : [];
+  const wAttr = (el, name) => el ? el.getAttributeNS(WNS, name) || el.getAttribute('w:' + name) : null;
+
+  function prepareDocxXml(xml) {
+    const doc = xml.documentElement;
+    const W = (local) => xml.createElementNS(WNS, 'w:' + local);
+    // Rows with an exact height of under 4 pt: Word shows nothing of them, so drop them.
+    for (const tr of desc(doc, 'tr')) {
+      const h = kid(kid(tr, 'trPr'), 'trHeight');
+      if (h && wAttr(h, 'hRule') === 'exact' && +wAttr(h, 'val') < 80) {
+        const tbl = tr.parentNode; tr.remove();
+        if (tbl && !kids(tbl, 'tr').length) { const cell = tbl.parentNode; tbl.remove(); if (cell && cell.localName === 'tc' && !kids(cell, 'p').length) cell.appendChild(W('p')); }
+      }
+    }
+    // Section text width (twips), for deciding whether a floating object sits on the right.
+    const sect = desc(doc, 'sectPr').pop();
+    const pgW = +wAttr(kid(sect, 'pgSz'), 'w') || 11906, pgMar = kid(sect, 'pgMar');
+    const textW = pgW - (+wAttr(pgMar, 'left') || 1440) - (+wAttr(pgMar, 'right') || 1440);
+    // Floating objects: text boxes (modern and old style) and anchored pictures.
+    const hosts = new Set();
+    for (const a of desc(doc, 'anchor', WPNS)) { const p = a.closest('p'); if (p && p.namespaceURI === WNS) hosts.add(p); }
+    for (const t of desc(doc, 'txbxContent')) { const r = t.closest('r'); const p = r && r.parentNode && r.parentNode.closest ? r.parentNode.closest('p') : null; if (p) hosts.add(p); }
+    let gid = 0;
+    for (const p of hosts) {
+      if (!p.isConnected || p.closest('txbxContent')) continue;
+      const objs = [];
+      const runs = [...p.getElementsByTagNameNS(WNS, 'r')].filter((r) => !r.closest('txbxContent') && (desc(r, 'anchor', WPNS).length || desc(r, 'txbxContent').length));
+      for (const r of runs) {
+        if (!r.isConnected) continue;
+        // Prefer the modern version of the object (mc:Choice); the old fallback is a copy of it.
+        const alt = desc(r, 'AlternateContent', MCNS)[0];
+        const src = alt ? (kid(alt, 'Choice', MCNS) || kid(alt, 'Fallback', MCNS)) : r;
+        const anchor = desc(src, 'anchor', WPNS)[0] || null;
+        const blocks = [];
+        const boxes = desc(src, 'txbxContent').filter((t) => !t.parentNode.closest('txbxContent'));
+        for (const box of boxes) for (const c of [...box.children]) if (c.localName === 'p' || c.localName === 'tbl') blocks.push(c.cloneNode(true));
+        if (!boxes.length && anchor && desc(anchor, 'pic', 'http://schemas.openxmlformats.org/drawingml/2006/picture').length) {
+          // Anchored picture: becomes an inline picture in its own paragraph.
+          const inl = xml.createElementNS(WPNS, 'wp:inline');
+          for (const at of ['distT', 'distB', 'distL', 'distR']) inl.setAttribute(at, '0');
+          for (const n of ['extent', 'effectExtent', 'docPr', 'cNvGraphicFramePr']) { const e = kid(anchor, n, WPNS); if (e) inl.appendChild(e.cloneNode(true)); }
+          const g = kid(anchor, 'graphic', ANS); if (g) inl.appendChild(g.cloneNode(true));
+          const np = W('p'), nr = W('r'), dr = W('drawing'); dr.appendChild(inl); nr.appendChild(dr); np.appendChild(nr); blocks.push(np);
+        }
+        let posV = objs.length * 1e-6, right = false, cx = 0;
+        if (anchor) {
+          const ext = kid(anchor, 'extent', WPNS); cx = ext ? +ext.getAttribute('cx') : 0;
+          const ph = kid(anchor, 'positionH', WPNS), pv = kid(anchor, 'positionV', WPNS);
+          const hAlign = ph && kid(ph, 'align', WPNS), hOff = ph && kid(ph, 'posOffset', WPNS);
+          const vOff = pv && kid(pv, 'posOffset', WPNS), vAlign = pv && kid(pv, 'align', WPNS);
+          if (vOff) posV = +vOff.textContent; else if (vAlign) posV = vAlign.textContent === 'bottom' ? 1e12 : vAlign.textContent === 'center' ? 5e11 : -1e12;
+          const cell = p.closest('tc'); const tcW = cell ? +wAttr(kid(kid(cell, 'tcPr'), 'tcW'), 'w') || textW : textW;
+          right = (hAlign && /right|outside/.test(hAlign.textContent)) || (hOff && +hOff.textContent / 635 > tcW * 0.3);
+        } else {
+          // Old-style (VML) box: position from its style.
+          const shape = desc(src, 'shape', 'urn:schemas-microsoft-com:vml')[0] || desc(src, 'rect', 'urn:schemas-microsoft-com:vml')[0];
+          const st = shape ? shape.getAttribute('style') || '' : '';
+          const ml = /margin-left:\s*([\d.]+)pt/.exec(st), mt = /margin-top:\s*([\d.]+)pt/.exec(st), w = /width:\s*([\d.]+)pt/.exec(st);
+          if (mt) posV = +mt[1] * 12700; if (w) cx = +w[1] * 12700;
+          const cell = p.closest('tc'); const tcW = cell ? +wAttr(kid(kid(cell, 'tcPr'), 'tcW'), 'w') || textW : textW;
+          right = !!(ml && +ml[1] * 20 > tcW * 0.3);
+        }
+        if (blocks.length) objs.push({ blocks, posV, right, cx });
+        // Remove the floating object; the run goes too unless it also holds text.
+        const obj = alt || desc(r, 'drawing')[0] || desc(r, 'pict')[0];
+        if (obj) obj.remove();
+        if (![...r.children].some((c) => c.localName !== 'rPr')) r.remove();
+      }
+      if (!objs.length) continue;
+      objs.sort((a, b) => a.posV - b.posV);
+      const right = objs.some((o) => o.right);
+      const cell = p.closest('tc'); const tcW = cell ? +wAttr(kid(kid(cell, 'tcPr'), 'tcW'), 'w') || textW : textW;
+      const wPct = Math.min(60, Math.max(20, Math.round((Math.max(...objs.map((o) => o.cx)) / 635) / tcW * 1000) / 10));
+      const marker = (text) => { const mp = W('p'), mr = W('r'), mt = W('t'); mt.textContent = text; mr.appendChild(mt); mp.appendChild(mr); return mp; };
+      const parent = p.parentNode;
+      parent.insertBefore(marker(FLOAT_START + (right ? wPct : 0) + '⟧'), p);
+      for (const o of objs) for (const b of o.blocks) parent.insertBefore(b, p);
+      parent.insertBefore(marker(FLOAT_END), p);
+      gid++;
+      // A paragraph that held only the floating objects is removed.
+      if (!desc(p, 't').some((t) => t.textContent.length) && !desc(p, 'drawing').length && !desc(p, 'br').length) p.remove();
+    }
+    // Leftover old-style pictures/shapes that only draw lines or boxes are dropped (they show as empty space).
+    for (const pict of desc(doc, 'pict')) if (!desc(pict, 'imagedata', 'urn:schemas-microsoft-com:vml').length && !desc(pict, 'txbxContent').length) { const r = pict.closest('r'); if (r) r.remove(); }
+    // Empty paragraphs: give them a run with the paragraph mark's size, so the empty line keeps Word's height.
+    for (const p of desc(doc, 'p')) {
+      if (desc(p, 't').length || desc(p, 'drawing').length || desc(p, 'br').length || desc(p, 'pict').length) continue;
+      const pPr = kid(p, 'pPr'); const mark = kid(pPr, 'rPr');
+      const r = W('r'); if (mark) { const rp = W('rPr'); for (const c of [...mark.children]) if (!/^(ins|del|moveFrom|moveTo|rPrChange)$/.test(c.localName)) rp.appendChild(c.cloneNode(true)); r.appendChild(rp); }
+      const t = W('t'); t.setAttribute('xml:space', 'preserve'); t.textContent = ' '; r.appendChild(t); p.appendChild(r);
+    }
+  }
+  // DrawingML colours (theme colours with shade/tint/saturation changes), as Word computes them.
+  function themeColours(xml) {
+    const out = {};
+    if (!xml) return out;
+    const scheme = xml.getElementsByTagNameNS(ANS, 'clrScheme')[0];
+    if (!scheme) return out;
+    for (const c of [...scheme.children]) {
+      const v = c.firstElementChild; if (!v) continue;
+      out[c.localName] = v.localName === 'srgbClr' ? v.getAttribute('val') : (v.getAttribute('lastClr') || (v.getAttribute('val') === 'window' ? 'FFFFFF' : '000000'));
+    }
+    out.tx1 = out.dk1; out.bg1 = out.lt1; out.tx2 = out.dk2; out.bg2 = out.lt2;
+    return out;
+  }
+  function drawingColour(el, theme) {
+    let hex = null;
+    if (el.localName === 'srgbClr') hex = el.getAttribute('val');
+    else if (el.localName === 'schemeClr') hex = theme[el.getAttribute('val')];
+    else if (el.localName === 'prstClr') hex = { white: 'FFFFFF', black: '000000' }[el.getAttribute('val')] || '000000';
+    else if (el.localName === 'sysClr') hex = el.getAttribute('lastClr');
+    if (!hex) return null;
+    let [r, g, b] = [0, 2, 4].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255);
+    const toHsl = () => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2; let h = 0, s = 0; if (mx !== mn) { const dd = mx - mn; s = l > 0.5 ? dd / (2 - mx - mn) : dd / (mx + mn); h = mx === r ? (g - b) / dd + (g < b ? 6 : 0) : mx === g ? (b - r) / dd + 2 : (r - g) / dd + 4; h /= 6; } return [h, s, l]; };
+    const fromHsl = (h, s, l) => { if (!s) { r = g = b = l; return; } const q = l < 0.5 ? l * (1 + s) : l + s - l * s, p = 2 * l - q; const f = (t) => { t = (t + 1) % 1; return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p; }; r = f(h + 1 / 3); g = f(h); b = f(h - 1 / 3); };
+    const lin = (c) => c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4), gam = (c) => c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
+    for (const t of [...el.children]) {
+      const v = +t.getAttribute('val') / 100000;
+      if (t.localName === 'shade') { [r, g, b] = [r, g, b].map((c) => gam(lin(c) * v)); }
+      else if (t.localName === 'tint') { [r, g, b] = [r, g, b].map((c) => gam(lin(c) * v + (1 - v))); }
+      else if (t.localName === 'satMod') { const [h, s, l] = toHsl(); fromHsl(h, Math.min(1, s * v), l); }
+      else if (t.localName === 'lumMod') { const [h, s, l] = toHsl(); fromHsl(h, s, Math.min(1, l * v)); }
+      else if (t.localName === 'lumOff') { const [h, s, l] = toHsl(); fromHsl(h, s, Math.min(1, l + v)); }
+    }
+    return [r, g, b].map((c) => Math.round(Math.max(0, Math.min(1, c)) * 255));
+  }
+  // Word's "recolour" (duotone) on pictures: dark parts take the first colour, light parts the second.
+  async function recolourDuotone(zip, docXml, theme) {
+    const relsFile = zip.file('word/_rels/document.xml.rels'); if (!relsFile) return;
+    const rels = new DOMParser().parseFromString(await relsFile.async('string'), 'application/xml');
+    const target = {}; for (const r of rels.getElementsByTagName('Relationship')) target[r.getAttribute('Id')] = r.getAttribute('Target');
+    const RNS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+    const done = {};
+    for (const blip of [...docXml.getElementsByTagNameNS(ANS, 'blip')]) {
+      const duo = kid(blip, 'duotone', ANS); if (!duo) continue;
+      const cols = [...duo.children].map((c) => drawingColour(c, theme));
+      const id = blip.getAttributeNS(RNS, 'embed'); const path = target[id] && 'word/' + target[id].replace(/^\.?\//, '');
+      if (cols.length !== 2 || !cols[0] || !cols[1] || !path || !zip.file(path)) continue;
+      const key = path + '|' + cols.join(',');
+      if (!done[key]) {
+        const blob = new Blob([await zip.file(path).async('uint8array')]);
+        const bmp = await createImageBitmap(blob);
+        const cv = document.createElement('canvas'); cv.width = bmp.width; cv.height = bmp.height;
+        const cx = cv.getContext('2d'); cx.drawImage(bmp, 0, 0);
+        const im = cx.getImageData(0, 0, cv.width, cv.height), px = im.data;
+        for (let i = 0; i < px.length; i += 4) {
+          const l = (0.2126 * px[i] + 0.7152 * px[i + 1] + 0.0722 * px[i + 2]) / 255;
+          for (let k = 0; k < 3; k++) px[i + k] = Math.round(cols[0][k] * (1 - l) + cols[1][k] * l);
+        }
+        cx.putImageData(im, 0, 0);
+        const outBlob = await new Promise((ok) => cv.toBlob(ok, 'image/png'));
+        const newPath = path.replace(/\.[^./]+$/, '') + '_recolour' + Object.keys(done).length + '.png';
+        zip.file(newPath, await outBlob.arrayBuffer());
+        // Point this picture at the recoloured copy through a new relationship.
+        const newId = 'rIdRecolour' + Object.keys(done).length;
+        const rel = rels.createElementNS(rels.documentElement.namespaceURI, 'Relationship');
+        rel.setAttribute('Id', newId); rel.setAttribute('Type', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image'); rel.setAttribute('Target', newPath.replace(/^word\//, ''));
+        rels.documentElement.appendChild(rel);
+        done[key] = newId;
+      }
+      blip.setAttributeNS(RNS, 'r:embed', done[key]);
+      duo.remove();
+    }
+    zip.file('word/_rels/document.xml.rels', new XMLSerializer().serializeToString(rels));
+  }
+  async function prepareDocx(buf) {
+    const zip = await window.JSZip.loadAsync(buf);
+    const read = async (n) => { const f = zip.file(n); if (!f) return null; const x = new DOMParser().parseFromString(await f.async('string'), 'application/xml'); return x.getElementsByTagName('parsererror').length ? null : x; };
+    // Word's default paragraph style ("Normal"). Paragraphs without a style use it.
+    const styles = await read('word/styles.xml');
+    let defStyle = null;
+    if (styles) for (const s of desc(styles.documentElement, 'style')) if (wAttr(s, 'type') === 'paragraph' && (wAttr(s, 'default') === '1' || wAttr(s, 'default') === 'true')) defStyle = wAttr(s, 'styleId');
+    const theme = themeColours(await read('word/theme/theme1.xml'));
+    // Character spacing (w:spacing) and text width (w:w) on runs: the reader ignores them, so each
+    // combination gets its own character style (based on the run's own style), read back from its name.
+    const combos = new Map(); const origIdx = new Map();
+    const markRunSpacing = (xml) => {
+      for (const rPr of desc(xml.documentElement, 'rPr')) {
+        if (!rPr.parentNode || rPr.parentNode.localName !== 'r') continue;
+        const sp = kid(rPr, 'spacing'), ww = kid(rPr, 'w');
+        const spv = sp ? +wAttr(sp, 'val') || 0 : 0, wwv = ww ? +wAttr(ww, 'val') || 100 : 100;
+        if (!spv && wwv === 100) continue;
+        const rs = kid(rPr, 'rStyle'); const orig = rs ? wAttr(rs, 'val') : '';
+        if (!origIdx.has(orig)) origIdx.set(orig, origIdx.size);
+        const id = 'ClaudeXs' + (10000 + spv) + 'w' + wwv + 'b' + origIdx.get(orig);
+        combos.set(id, orig);
+        const el = rs || xml.createElementNS(WNS, 'w:rStyle');
+        el.setAttributeNS(WNS, 'w:val', id);
+        if (!rs) rPr.insertBefore(el, rPr.firstChild);
+      }
+    };
+    const names = Object.keys(zip.files).filter((n) => /^word\/(document|styles|numbering|header\d*|footer\d*)\.xml$/.test(n))
+      .sort((a, b) => (a === 'word/styles.xml') - (b === 'word/styles.xml'));
+    for (const name of names) {
+      const xml = name === 'word/styles.xml' && styles ? styles : await read(name);
+      if (!xml) continue;
+      // East Asian font settings: Word only uses them for Chinese/Japanese/Korean text.
+      for (const f of desc(xml.documentElement, 'rFonts')) for (const a of ['eastAsia', 'eastAsiaTheme']) { f.removeAttributeNS(WNS, a); f.removeAttribute('w:' + a); }
+      if (/document|header|footer/.test(name) && defStyle) {
+        // Name the default style on every paragraph that has none, so its font and size apply.
+        for (const p of desc(xml.documentElement, 'p')) {
+          let pPr = kid(p, 'pPr');
+          if (pPr && kid(pPr, 'pStyle')) continue;
+          if (!pPr) { pPr = xml.createElementNS(WNS, 'w:pPr'); p.insertBefore(pPr, p.firstChild); }
+          const ps = xml.createElementNS(WNS, 'w:pStyle'); ps.setAttributeNS(WNS, 'w:val', defStyle); pPr.insertBefore(ps, pPr.firstChild);
+        }
+      }
+      if (name === 'word/document.xml') { prepareDocxXml(xml); try { await recolourDuotone(zip, xml, theme); } catch (e) { /* keep the picture as it is */ } }
+      if (/document|header|footer/.test(name)) markRunSpacing(xml);
+      if (name === 'word/styles.xml') {
+        const rootEl = xml.documentElement;
+        for (const [id, orig] of combos) {
+          const st = xml.createElementNS(WNS, 'w:style'); st.setAttributeNS(WNS, 'w:type', 'character'); st.setAttributeNS(WNS, 'w:customStyle', '1'); st.setAttributeNS(WNS, 'w:styleId', id);
+          const nm = xml.createElementNS(WNS, 'w:name'); nm.setAttributeNS(WNS, 'w:val', id); st.appendChild(nm);
+          if (orig) { const bo = xml.createElementNS(WNS, 'w:basedOn'); bo.setAttributeNS(WNS, 'w:val', orig); st.appendChild(bo); }
+          rootEl.appendChild(st);
+        }
+      }
+      zip.file(name, new XMLSerializer().serializeToString(xml));
+    }
+    return zip.generateAsync({ type: 'arraybuffer' });
+  }
+  // Word's "single" line spacing depends on the font. Approximate factors per font family.
+  const lineFactor = (family) => /calibri|carlito/i.test(family) ? 1.22 : /cambria|caladea/i.test(family) ? 1.17 : /aptos/i.test(family) ? 1.2 : /arial|helvetica|liberation sans|times|tinos|arimo/i.test(family) ? 1.15 : /verdana|tahoma|segoe/i.test(family) ? 1.21 : 1.2;
+  const withFallback = (family) => {
+    const f = family.split(',')[0].trim(); if (!f) return family;
+    const serif = /cambria|times|georgia|garamond|book antiqua|palatino|caladea/i.test(f);
+    return f + (/calibri/i.test(f) ? ', Carlito' : '') + (serif ? ', serif' : ', sans-serif');
+  };
+  const toPt = (px) => (Math.round(parseFloat(px) * 0.75 * 10) / 10) + 'pt';
+
   async function docxToHtml(buf) {
     await loadScript(LIBS.jszip); await loadScript(LIBS.docx);
+    try { buf = await prepareDocx(buf); } catch (e) { /* use the file as it is */ }
     const fr = document.createElement('iframe');
     fr.setAttribute('aria-hidden', 'true'); fr.tabIndex = -1;
     fr.style.cssText = 'position:absolute;left:-10000px;top:0;width:1000px;height:800px;border:0;visibility:hidden';
@@ -1049,7 +1293,6 @@ input[type="number"] { width: 90px; }
       const css = [...styleHost.querySelectorAll('style')].map((s) => s.textContent).join('\n');
       const arts = [...host.querySelectorAll('section.docx > article')];
       if (!arts.length) return '';
-      const root = d.createElement('div'); host.append(root);
       // Table styles colour the header row, banded rows and first/last columns through row and cell
       // classes. Not every Word file marks them, so mark them by position when they are missing.
       const MARKS = /\b(first-row|last-row|odd-row|even-row|first-col|last-col|odd-col|even-col)\b/;
@@ -1073,15 +1316,18 @@ input[type="number"] { width: 90px; }
         if (tc.contains('no-hband')) for (const tr of rows) tr.classList.remove('odd-row', 'even-row');
         if (tc.contains('no-vband')) for (const tr of rows) for (const td of tr.cells) td.classList.remove('odd-col', 'even-col');
       }
-      // Body text font and size: the most used one is left to the eGuide's own default.
-      const fontUse = {};
-      for (const a of arts) for (const s of a.querySelectorAll('span')) {
-        const t = s.textContent.length; if (!t || s.querySelector('span')) continue;
-        const cs = win.getComputedStyle(s); const k = cs.fontFamily + '|' + cs.fontSize; fontUse[k] = (fontUse[k] || 0) + t;
-      }
-      const baseFont = (Object.keys(fontUse).sort((x, y) => fontUse[y] - fontUse[x])[0] || '|').split('|');
+      // The line height a paragraph asks for: from its own style or the Word style rules that apply to it.
+      const sheetRules = [];
+      for (const sh of [...d.styleSheets]) { try { for (const r of sh.cssRules) if (r.style && r.style.lineHeight) sheetRules.push(r); } catch (e) { /* ignore */ } }
+      const specLineHeight = (el) => {
+        if (el.style.lineHeight) return el.style.lineHeight;
+        let v = '';
+        for (const r of sheetRules) { try { if (el.matches(r.selectorText)) v = r.style.lineHeight; } catch (e) { /* ignore */ } }
+        return v;
+      };
       const TRANSPARENT = /^(transparent|rgba\(0, 0, 0, 0\))$/;
       const bold = (w) => parseInt(w, 10) >= 600;
+      const info = new Map(); // p -> { ml, lh, fs, family }
       const inlineFrom = (el, parentCs) => {
         const cs = win.getComputedStyle(el); const own = el.style; const add = [];
         const tn = el.localName;
@@ -1089,12 +1335,42 @@ input[type="number"] { width: 90px; }
         if (!own.fontWeight && parentCs && bold(cs.fontWeight) !== bold(parentCs.fontWeight)) add.push(['font-weight', bold(cs.fontWeight) ? 'bold' : 'normal']);
         if (!own.fontStyle && parentCs && cs.fontStyle !== parentCs.fontStyle) add.push(['font-style', cs.fontStyle]);
         if (tn === 'span' && !el.querySelector('span')) {
-          if (cs.fontFamily !== baseFont[0] && !own.fontFamily) add.push(['font-family', cs.fontFamily]);
-          if (cs.fontSize !== baseFont[1] && !own.fontSize) add.push(['font-size', (Math.round(parseFloat(cs.fontSize) * 0.75 * 2) / 2) + 'pt']);
+          add.push(['font-family', withFallback(cs.fontFamily)]);
+          add.push(['font-size', (Math.round(parseFloat(cs.fontSize) * 0.75 * 2) / 2) + 'pt']);
+          if (cs.textDecorationLine && cs.textDecorationLine !== 'none' && !own.textDecoration) add.push(['text-decoration', cs.textDecorationLine]);
         }
         if (!own.backgroundColor && !TRANSPARENT.test(cs.backgroundColor)) add.push(['background-color', cs.backgroundColor]);
-        // Paragraph spacing inside table cells is part of how the table looks (styled tables often use none).
-        if (tn === 'p' && el.closest('td, th')) { add.push(['margin-top', cs.marginTop]); add.push(['margin-bottom', cs.marginBottom]); }
+        if (tn === 'span') {
+          // Word character spacing and text width (scale), carried through prepareDocx as a style name.
+          const m = /claudexs(\d+)w(\d+)b/i.exec(el.className);
+          if (m) {
+            const fsPt = parseFloat(cs.fontSize) * 0.75;
+            const ls = (+m[1] - 10000) / 20 + ((+m[2] - 100) / 100) * 0.48 * fsPt;
+            if (Math.abs(ls) > 0.01) add.push(['letter-spacing', (Math.round(ls * 100) / 100) + 'pt']);
+          }
+        }
+        if (tn === 'p') {
+          // Paragraph spacing, indents and line height, as Word sets them.
+          add.push(['margin-top', toPt(cs.marginTop)], ['margin-bottom', toPt(cs.marginBottom)]);
+          const leaf = el.querySelector('span') || el; const lcs = win.getComputedStyle(leaf);
+          // The paragraph's own font and size (the smallest text in it): a line is never lower than this,
+          // so it must match the text, or short lines and empty lines come out taller than in Word.
+          const leaves = [...el.querySelectorAll('span')].filter((x) => !x.querySelector('span'));
+          if (leaves.length) {
+            const sizes = leaves.map((x) => parseFloat(win.getComputedStyle(x).fontSize));
+            add.push(['font-size', (Math.round(Math.min(...sizes) * 0.75 * 2) / 2) + 'pt'], ['font-family', withFallback(lcs.fontFamily)]);
+          }
+          const spec = specLineHeight(el);
+          let lh = null;
+          if (/^[\d.]+$/.test(spec)) lh = String(Math.round(parseFloat(spec) * lineFactor(lcs.fontFamily) * 100) / 100);
+          else if (/(pt|px)$/.test(spec)) lh = toPt(cs.lineHeight);
+          else lh = String(lineFactor(lcs.fontFamily));
+          add.push(['line-height', lh]);
+          info.set(el, { ml: parseFloat(cs.marginLeft) || 0 });
+          if (parseFloat(cs.marginLeft)) add.push(['margin-left', toPt(cs.marginLeft)]);
+          if (parseFloat(cs.marginRight)) add.push(['margin-right', toPt(cs.marginRight)]);
+          if (parseFloat(cs.textIndent)) add.push(['text-indent', toPt(cs.textIndent)]);
+        }
         if ((tn === 'p' || tn === 'td' || tn === 'th') && !own.textAlign && /^(center|right|justify)$/.test(cs.textAlign)) add.push(['text-align', cs.textAlign]);
         if (tn === 'td' || tn === 'th' || tn === 'table') {
           for (const side of ['top', 'right', 'bottom', 'left']) {
@@ -1107,114 +1383,850 @@ input[type="number"] { width: 90px; }
           }
           if (tn === 'table' && cs.borderCollapse === 'collapse' && !own.borderCollapse) add.push(['border-collapse', 'collapse']);
         }
+        if ((tn === 'sup' || tn === 'sub')) add.push(['line-height', '0']);
         return { cs, add };
       };
       // Read every element's look first (while the classes still apply), then write it.
       const work = [];
       const walk = (el, parentCs) => { for (const c of el.children) { const r = inlineFrom(c, parentCs); work.push([c, r.add]); walk(c, r.cs); } };
       for (const a of arts) walk(a, win.getComputedStyle(a));
-      for (const [el, add] of work) for (const [p, v] of add) el.style.setProperty(p, v);
-      for (const a of arts) root.append(...a.childNodes);
-      // Headings
-      for (const p of [...root.querySelectorAll('p')]) {
-        const m = /\bdocx_(?:heading|berschrift|titre)(\d)\b/i.exec(p.className) || (/\bdocx_title\b/i.test(p.className) ? [0, '1'] : null);
-        if (!m) continue;
-        const h = d.createElement('h' + Math.min(6, Math.max(1, +m[1])));
-        for (const at of [...p.attributes]) h.setAttribute(at.name, at.value);
-        h.append(...p.childNodes); p.replaceWith(h);
-      }
-      // Lists: Word numbering classes docx-num-<list>-<level>; ordered when its marker uses a counter.
-      const TYPE = { decimal: '1', 'lower-alpha': 'a', 'upper-alpha': 'A', 'lower-roman': 'i', 'upper-roman': 'I', 'lower-latin': 'a', 'upper-latin': 'A' };
+      // Bullet shapes per Word list level, read from the list marker rules.
+      const markerOf = (id, lvl) => {
+        const m = new RegExp('docx-num-' + id + '-' + lvl + ':before\\s*\\{([^}]*)\\}').exec(css);
+        if (!m) return { tag: 'ul' };
+        const body = m[1];
+        const ctr = /counter\(docx-num-[\d-]+,\s*([\w-]+)\)/.exec(body);
+        const TYPE = { decimal: '1', 'lower-alpha': 'a', 'upper-alpha': 'A', 'lower-roman': 'i', 'upper-roman': 'I', 'lower-latin': 'a', 'upper-latin': 'A' };
+        if (ctr) return { tag: 'ol', type: TYPE[ctr[1]] || '1' };
+        const content = (/content:\s*"([^"]*)"/.exec(body) || [])[1] || '';
+        const ch = content.replace(/\\9|\\[0-9a-f]{1,6}\s?$/i, '').trim();
+        const font = (/font-family:\s*([^;]+)/.exec(body) || [])[1] || '';
+        if (/^o$/i.test(ch)) return { tag: 'ul', type: 'circle' };
+        if (/wingdings/i.test(font) || /^[§▪■]$/.test(ch)) return { tag: 'ul', type: 'square' };
+        return { tag: 'ul', type: 'disc' };
+      };
       const listOf = (el) => { const m = el && el.localName === 'p' && /\bdocx-num-(\d+)-(\d+)\b/.exec(el.className); return m ? { id: m[1], lvl: +m[2] } : null; };
-      const kindOf = (id, lvl) => { const m = new RegExp('docx-num-' + id + '-' + lvl + ':before\\s*\\{[^}]*counter\\(docx-num-' + id + '-' + lvl + ',\\s*([\\w-]+)').exec(css); return m ? { tag: 'ol', type: TYPE[m[1]] || '1' } : { tag: 'ul' }; };
-      // Lists can sit anywhere, also inside table cells: handle every container that holds list paragraphs.
+      const headingOf = (p) => { const m = /\bdocx_(?:heading|berschrift|titre)(\d)\b/i.exec(p.className); return m ? +m[1] : null; };
+      // Apply the collected looks.
+      for (const [el, add] of work) for (const [p, v] of add) el.style.setProperty(p, v);
+      const root = d.createElement('div'); host.append(root);
+      for (const a of arts) root.append(...a.childNodes);
+      // Lists (also inside table cells). Numbering continues across interruptions, as in Word.
+      const counts = {};
       const listParents = [...new Set([...root.querySelectorAll('p')].filter((p) => listOf(p)).map((p) => p.parentElement))];
       for (const parent of listParents)
       for (let el = parent.firstElementChild; el; ) {
-        const info = listOf(el);
-        if (!info) { el = el.nextElementSibling; continue; }
-        const base = info.lvl, stack = []; let anchor = el; let cur = el;
-        const open = (lvl, id) => { const k = kindOf(id, lvl); const l = d.createElement(k.tag); if (k.type && k.type !== '1') l.setAttribute('type', k.type); return l; };
-        const top = open(base, info.id); anchor.before(top); stack.push({ list: top, lvl: base, last: null });
-        while (cur && listOf(cur) && (listOf(cur).id === info.id || listOf(cur).lvl > base)) {
-          const li = listOf(cur); const next = cur.nextElementSibling;
+        const info0 = listOf(el);
+        if (!info0) { el = el.nextElementSibling; continue; }
+        const base = info0.lvl, stack = []; let cur = el;
+        const open = (lvl, id, ml, parentMl) => {
+          const k = markerOf(id, lvl); const l = d.createElement(k.tag);
+          if (k.tag === 'ol' && k.type && k.type !== '1') l.setAttribute('type', k.type);
+          if (k.tag === 'ul' && k.type && k.type !== 'disc') l.style.listStyleType = k.type;
+          const start = (counts[id + '-' + lvl] || 0) + 1; if (k.tag === 'ol' && start > 1) l.setAttribute('start', String(start));
+          l.style.paddingLeft = toPt(Math.max(18, ml - parentMl)); l.style.marginTop = '0'; l.style.marginBottom = '0'; // room for the bullet or number
+          return l;
+        };
+        const ml0 = (info.get(el) || {}).ml || 24;
+        const top = open(base, info0.id, ml0, 0); el.before(top); stack.push({ list: top, lvl: base, last: null, ml: ml0 });
+        while (cur && listOf(cur) && (listOf(cur).id === info0.id || listOf(cur).lvl > base)) {
+          const li = listOf(cur); const next = cur.nextElementSibling; const ml = (info.get(cur) || {}).ml || 24;
           while (stack.length > 1 && li.lvl < stack[stack.length - 1].lvl) stack.pop();
           let s = stack[stack.length - 1];
-          if (li.lvl > s.lvl && s.last) { const sub = open(li.lvl, li.id); s.last.append(sub); stack.push({ list: sub, lvl: li.lvl, last: null }); s = stack[stack.length - 1]; }
+          if (li.lvl > s.lvl && s.last) { const sub = open(li.lvl, li.id, ml, s.ml); s.last.append(sub); stack.push({ list: sub, lvl: li.lvl, last: null, ml }); s = stack[stack.length - 1]; }
+          counts[li.id + '-' + li.lvl] = (counts[li.id + '-' + li.lvl] || 0) + 1;
+          for (const k of Object.keys(counts)) { const [kid0, kl] = k.split('-'); if (kid0 === li.id && +kl > li.lvl) counts[k] = 0; }
           const item = d.createElement('li');
-          for (const p of ['color', 'font-weight', 'font-style', 'background-color', 'text-align']) if (cur.style.getPropertyValue(p)) item.style.setProperty(p, cur.style.getPropertyValue(p));
+          for (const p of ['color', 'font-weight', 'font-style', 'background-color', 'text-align', 'margin-top', 'margin-bottom', 'line-height', 'font-size', 'font-family']) if (cur.style.getPropertyValue(p)) item.style.setProperty(p, cur.style.getPropertyValue(p));
+          // The marker takes the text's font and size, as in Word.
+          const spans = [...cur.querySelectorAll('span')].filter((x) => !x.querySelector('span') && x.textContent.trim());
+          for (const p of ['font-family', 'font-size']) { const vals = new Set(spans.map((x) => x.style.getPropertyValue(p))); if (vals.size === 1 && [...vals][0]) item.style.setProperty(p, [...vals][0]); }
           item.append(...cur.childNodes); s.list.append(item); s.last = item; cur.remove(); cur = next;
         }
         el = top.nextElementSibling;
       }
-      // Lists in table cells: use Word's indent (18 pt) rather than the browser's wider default,
-      // which leaves little room for text in a narrow column on a phone.
-      for (const l of root.querySelectorAll('td > ul, td > ol, th > ul, th > ol, li > ul, li > ol')) if (l.closest('td, th')) { l.style.paddingLeft = '18pt'; l.style.marginTop = '0'; l.style.marginBottom = '0'; }
-      // Remove what only the library needs. Cells hidden by a vertical merge (rowspan) go entirely.
+      // Headings
+      for (const p of [...root.querySelectorAll('p')]) {
+        const lvl = headingOf(p) || (/\bdocx_title\b/i.test(p.className) ? 1 : null);
+        if (!lvl) continue;
+        const h = d.createElement('h' + Math.min(6, Math.max(1, lvl)));
+        for (const at of [...p.attributes]) h.setAttribute(at.name, at.value);
+        h.append(...p.childNodes); p.replaceWith(h);
+      }
+      // Floating groups (from prepareDocx markers): wrap in a box on the right, or leave in line.
+      for (const m of [...root.querySelectorAll('p')]) {
+        const t = m.textContent;
+        if (!t.startsWith(FLOAT_START) || !m.isConnected) continue;
+        const pct = parseFloat(t.slice(FLOAT_START.length)) || 0;
+        const items = []; let n = m.nextSibling;
+        while (n && !(n.nodeType === 1 && n.textContent === FLOAT_END)) { items.push(n); n = n.nextSibling; }
+        if (n) n.remove();
+        if (pct > 0) {
+          // A second floating group a few text lines below the first one in the same cell (such as a
+          // caption anchored to a later paragraph) belongs to the same box.
+          let prev = null, between = 0;
+          for (let s = m.previousElementSibling; s; s = s.previousElementSibling) {
+            if (s.localName === 'div' && s.dataset.claudeFloat) { prev = s; break; }
+            if (!/^(p|ul|ol)$/.test(s.localName)) break;
+            between += s.localName === 'p' ? 1 : s.children.length;
+            if (between > 6) break;
+          }
+          if (prev && between <= 6) { prev.append(...items); m.remove(); continue; }
+          const box = d.createElement('div');
+          box.dataset.claudeFloat = '1';
+          box.style.cssText = 'float: right; width: ' + pct + '%; margin: 0 0 6pt 10pt;';
+          box.append(...items); m.replaceWith(box);
+          // Text beside the box wraps at word boundaries (never mid-word), as in Word.
+          for (let s = box.nextElementSibling; s; s = s.nextElementSibling) s.style.overflowWrap = 'normal';
+        } else m.remove();
+      }
+      for (const m of [...root.querySelectorAll('p')]) if (m.textContent.startsWith('⟦CLAUDE-FLOAT')) m.remove();
+      for (const box of root.querySelectorAll('div[data-claude-float]')) { box.removeAttribute('data-claude-float'); for (const img of box.querySelectorAll('img')) { img.style.maxWidth = '100%'; img.style.height = 'auto'; } }
+      // Picture holders from the reader have a fixed size; let them shrink with the space they are in.
+      for (const img of root.querySelectorAll('img')) { for (let a = img.parentElement; a && a !== root && a.localName === 'div' && !a.dataset.claudeFloat; a = a.parentElement) { if (a.style.width) { a.style.maxWidth = '100%'; a.style.removeProperty('height'); } } img.style.maxWidth = '100%'; img.style.height = 'auto'; }
+      // Lists in table cells keep Word's indent; cells hidden by a vertical merge (rowspan) go entirely.
       for (const td of [...root.querySelectorAll('td, th')]) if (td.style.display === 'none') td.remove();
+      // Remove what only the library needs.
       for (const el of root.querySelectorAll('*')) {
         el.removeAttribute('class');
-        const keepSpacing = /^(p|ul|ol)$/.test(el.localName) && !!el.closest('td, th');
-        for (const p of ['min-height', 'white-space', 'text-indent', 'margin-inline-start', 'margin-left', 'margin-right', 'margin-top', 'margin-bottom', 'line-height', 'display', 'list-style-type', 'list-style-position', 'overflow-wrap']) if (!(keepSpacing && (p === 'margin-top' || p === 'margin-bottom'))) el.style.removeProperty(p);
+        for (const p of ['min-height', 'white-space', 'margin-inline-start', 'display', 'list-style-position', 'position', 'left', 'top', 'transform']) el.style.removeProperty(p);
         if (el.getAttribute('style') === '') el.removeAttribute('style');
       }
       for (const s of [...root.querySelectorAll('span')].reverse()) if (!s.attributes.length) s.replaceWith(...s.childNodes);
-      for (const p of [...root.querySelectorAll('p')]) if (!p.textContent.trim() && !p.querySelector('img, table, br')) { p.innerHTML = '&nbsp;'; }
+      // Column widths that keep words whole on the A4 page. When the eGuide page is narrower than the
+      // Word page, shrinking every column evenly splits long words. Lay each table out at the page width
+      // with whole words (as Word does) and keep the column widths the browser finds.
+      try {
+        const pageW = (geo && geo.contentPx) || 643;
+        root.style.width = pageW + 'px';
+        for (const t of root.querySelectorAll('table')) {
+          const cols = [...t.querySelectorAll(':scope > colgroup > col')];
+          if (!cols.length) continue;
+          const avail = t.parentElement ? t.parentElement.getBoundingClientRect().width : pageW;
+          const want = parseFloat(win.getComputedStyle(t).width) || 0;
+          const specW = cols.reduce((a, c) => a + (parseFloat(c.style.width) || 0) / 0.75, 0);
+          const tw = Math.min(avail, Math.max(want, specW));
+          if (!(tw > 0)) continue;
+          t.style.width = tw + 'px'; t.style.tableLayout = 'auto';
+          const row = [...t.rows].find((r) => r.cells.length === cols.length && [...r.cells].every((c) => c.colSpan === 1));
+          if (!row) { t.style.width = ''; continue; }
+          const ws = [...row.cells].map((c) => c.getBoundingClientRect().width);
+          const sum = ws.reduce((a, b) => a + b, 0);
+          if (sum > tw + 1 || sum < 1) { t.style.width = ''; continue; }
+          { const wi = ws.indexOf(Math.max(...ws)); for (let i = 0; i < ws.length; i++) if (i !== wi && ws[wi] - 2 > 40) { ws[i] += 2; ws[wi] -= 2; } } // a little room so rounding never splits a word
+          cols.forEach((c, i) => { c.style.width = toPt(ws[i]); });
+          t.style.width = toPt(tw);
+          t.style.removeProperty('table-layout');
+        }
+      } catch (e) { /* keep Word's widths */ }
+      root.style.removeProperty('width');
+      // Empty lines: keep one between blocks; runs of empty lines that only pushed content to the next
+      // printed page are collapsed, and empty lines at the very start or end are removed.
+      const isEmpty = (el) => el && el.localName === 'p' && !el.textContent.replace(/ /g, '').trim() && !el.querySelector('img, table, br, svg');
+      for (const p of [...root.querySelectorAll('p')]) if (isEmpty(p) && !p.textContent) { const s = p.querySelector('span'); (s || p).textContent = ' '; }
+      for (const el of [...root.children]) if (isEmpty(el) && isEmpty(el.previousElementSibling)) el.remove();
+      // Word needs an empty paragraph after a table that ends a cell, but does not show it.
+      for (const td of root.querySelectorAll('td, th')) { const last = td.lastElementChild; if (isEmpty(last) && last.previousElementSibling && last.previousElementSibling.localName === 'table') last.remove(); }
+      while (isEmpty(root.firstElementChild)) root.firstElementChild.remove();
+      while (isEmpty(root.lastElementChild)) root.lastElementChild.remove();
       return root.innerHTML;
     } finally { fr.remove(); }
+  }
+  // PDF -> HTML that keeps tables (borders, shading, merged cells), colours, bold/italic, sizes,
+  // superscripts, underlines, links, lists, pictures and shaded heading bars. Page headers and footers
+  // (marked by Word as page artifacts, or repeated on every page) are left out.
+  async function pdfToHtmlRich(lib, data) {
+    const pdf = await lib.getDocument({ data }).promise;
+    const OPS = lib.OPS;
+    const round = (v, n = 2) => Math.round(v * 10 ** n) / 10 ** n;
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    const rgb = (c) => 'rgb(' + c.map((v) => Math.round(v)).join(', ') + ')';
+    const isWhite = (c) => c[0] > 247 && c[1] > 247 && c[2] > 247;
+    const mul = (m, n) => [m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3], m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5]];
+    const ap = (m, x, y) => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+    const fontInfo = (name) => {
+      const n = (name || '').replace(/^[A-Z]{6}\+/, '');
+      const fam = n.split(/[-,]/)[0].replace(/(MT|PSMT|PS)$/, '').replace(/([a-z])([A-Z])/g, '$1 $2');
+      return { family: fam || 'Calibri', bold: /bold|black|heavy|semibold|demi/i.test(n), italic: /italic|oblique/i.test(n), symbol: /symbol|wingding|dingbat/i.test(n) };
+    };
+    const famCss = (f) => {
+      const serif = /cambria|times|georgia|garamond|book antiqua|palatino/i.test(f);
+      return (/\s/.test(f) ? "'" + f + "'" : f) + (/calibri/i.test(f) ? ', Carlito' : '') + (serif ? ', serif' : ', sans-serif');
+    };
+
+    const center = (it) => [(it.x0 + it.x1) / 2, (it.top + it.bot) / 2];
+    const inside = (pt, b, m = 0.5) => pt[0] >= b.x0 - m && pt[0] <= b.x1 + m && pt[1] >= b.y0 - m && pt[1] <= b.y1 + m;
+    // ---------- 1. Read every page ----------
+    const pages = [];
+    for (let n = 1; n <= pdf.numPages; n++) {
+      const page = await pdf.getPage(n);
+      const [vx0, vy0, vx1, vy1] = page.view; const W = vx1 - vx0, H = vy1 - vy0;
+      const ol = await page.getOperatorList();
+      const fills = [], strokes = [], shows = [], images = [];
+      let zc = 0; let clip = null; let ctm = [1, 0, 0, 1, 0, 0], fill = [0, 0, 0], stroke = [0, 0, 0], lw = 1, path = null, tm = [1, 0, 0, 1, 0, 0], lm = [1, 0, 0, 1, 0, 0];
+      const st = []; const mc = [];
+      const inArtifact = () => mc.some((x) => x);
+      const toTop = (x, y) => [x - vx0, H - (y - vy0)];
+      const pathShapes = (p) => {
+        // Returns rectangles (axis aligned) and segments of a path, in page coordinates (top-left origin).
+        const out = { rects: [], segs: [] };
+        const [ops, coords] = p; let ci = 0; let poly = []; let start = null;
+        const flushPoly = () => {
+          if (poly.length >= 4) {
+            const xs = poly.map((q) => q[0]), ys = poly.map((q) => q[1]);
+            const axis = poly.every((q, i) => { const r = poly[(i + 1) % poly.length]; return Math.abs(q[0] - r[0]) < 0.3 || Math.abs(q[1] - r[1]) < 0.3; });
+            if (axis) out.rects.push({ x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) });
+          }
+          for (let i = 0; i + 1 < poly.length; i++) out.segs.push([poly[i], poly[i + 1]]);
+          poly = [];
+        };
+        for (const op of ops) {
+          if (op === OPS.rectangle) {
+            const [x, y, w, h] = coords.slice(ci, ci + 4); ci += 4;
+            const a = toTop(...ap(ctm, x, y)), b = toTop(...ap(ctm, x + w, y + h));
+            out.rects.push({ x0: Math.min(a[0], b[0]), y0: Math.min(a[1], b[1]), x1: Math.max(a[0], b[0]), y1: Math.max(a[1], b[1]) });
+          } else if (op === OPS.moveTo) { flushPoly(); const q = toTop(...ap(ctm, coords[ci], coords[ci + 1])); ci += 2; poly = [q]; start = q; }
+          else if (op === OPS.lineTo) { const q = toTop(...ap(ctm, coords[ci], coords[ci + 1])); ci += 2; poly.push(q); }
+          else if (op === OPS.curveTo) { ci += 6; poly = []; }
+          else if (op === OPS.curveTo2 || op === OPS.curveTo3) { ci += 4; poly = []; }
+          else if (op === OPS.closePath) { if (start && poly.length) poly.push(start); }
+        }
+        flushPoly();
+        return out;
+      };
+      for (let i = 0; i < ol.fnArray.length; i++) {
+        const fn = ol.fnArray[i], a = ol.argsArray[i];
+        switch (fn) {
+          case OPS.save: st.push({ ctm, fill, stroke, lw, clip }); break;
+          case OPS.restore: { const s = st.pop(); if (s) ({ ctm, fill, stroke, lw, clip } = s); break; }
+          case OPS.transform: ctm = mul(ctm, a); break;
+          case OPS.beginMarkedContent: mc.push(a && a[0] && (a[0] === 'Artifact' || a[0].name === 'Artifact')); break;
+          case OPS.beginMarkedContentProps: mc.push(a && (a[0] === 'Artifact' || (a[0] && a[0].name === 'Artifact'))); break;
+          case OPS.endMarkedContent: mc.pop(); break;
+          case OPS.setFillRGBColor: fill = [a[0], a[1], a[2]]; break;
+          case OPS.setStrokeRGBColor: stroke = [a[0], a[1], a[2]]; break;
+          case OPS.setFillGray: fill = [a[0] * 255, a[0] * 255, a[0] * 255]; break;
+          case OPS.setLineWidth: lw = a[0]; break;
+          case OPS.constructPath: path = a; break;
+          case OPS.fill: case OPS.eoFill: case OPS.fillStroke: case OPS.eoFillStroke: case OPS.closeFillStroke: case OPS.closeEOFillStroke:
+            if (path) { const s = pathShapes(path); for (const r0 of s.rects) { const r = clip ? { x0: Math.max(r0.x0, clip.x0), y0: Math.max(r0.y0, clip.y0), x1: Math.min(r0.x1, clip.x1), y1: Math.min(r0.y1, clip.y1) } : r0; if (r.x1 - r.x0 > 0.05 && r.y1 - r.y0 > 0.05) fills.push({ ...r, c: fill.slice(), z: zc++, art: inArtifact() }); } }
+            if (path && (fn === OPS.fillStroke || fn === OPS.eoFillStroke || fn === OPS.closeFillStroke || fn === OPS.closeEOFillStroke)) { const s = pathShapes(path); for (const g of s.segs) strokes.push({ a: g[0], b: g[1], w: lw * Math.hypot(ctm[0], ctm[1]), c: stroke.slice(), z: zc++, art: inArtifact() }); }
+            path = null; break;
+          case OPS.stroke: case OPS.closeStroke:
+            if (path) { const s = pathShapes(path); for (const g of s.segs) strokes.push({ a: g[0], b: g[1], w: lw * Math.hypot(ctm[0], ctm[1]), c: stroke.slice(), z: zc++, art: inArtifact() }); for (const r of s.rects) { const w = lw * Math.hypot(ctm[0], ctm[1]); strokes.push({ a: [r.x0, r.y0], b: [r.x1, r.y0], w, c: stroke.slice() }, { a: [r.x1, r.y0], b: [r.x1, r.y1], w, c: stroke.slice() }, { a: [r.x0, r.y1], b: [r.x1, r.y1], w, c: stroke.slice() }, { a: [r.x0, r.y0], b: [r.x0, r.y1], w, c: stroke.slice() }); } }
+            path = null; break;
+          case OPS.clip: case OPS.eoClip: if (path) { const sh = pathShapes(path); const bb = sh.rects.length ? sh.rects.reduce((a, r) => ({ x0: Math.min(a.x0, r.x0), y0: Math.min(a.y0, r.y0), x1: Math.max(a.x1, r.x1), y1: Math.max(a.y1, r.y1) })) : null; if (bb) clip = clip ? { x0: Math.max(clip.x0, bb.x0), y0: Math.max(clip.y0, bb.y0), x1: Math.min(clip.x1, bb.x1), y1: Math.min(clip.y1, bb.y1) } : bb; } break;
+          case OPS.endPath: path = null; break;
+          case OPS.setTextMatrix: tm = a.slice(); lm = a.slice(); break;
+          case OPS.moveText: lm = [lm[0], lm[1], lm[2], lm[3], lm[0] * a[0] + lm[2] * a[1] + lm[4], lm[1] * a[0] + lm[3] * a[1] + lm[5]]; tm = lm.slice(); break;
+          case OPS.showText: case OPS.showSpacedText: case OPS.nextLineShowText: case OPS.nextLineSetSpacingShowText: {
+            const p = toTop(...ap(ctm, tm[4], tm[5])); shows.push({ x: p[0], y: p[1], c: fill.slice(), art: inArtifact(), clip }); break;
+          }
+          case OPS.paintImageXObject: case OPS.paintInlineImageXObject: case OPS.paintImageXObjectRepeat: {
+            const q = [ap(ctm, 0, 0), ap(ctm, 1, 0), ap(ctm, 0, 1), ap(ctm, 1, 1)].map((v) => toTop(...v));
+            const xs = q.map((v) => v[0]), ys = q.map((v) => v[1]);
+            if (clip && (clip.x1 - clip.x0 < 1 || clip.y1 - clip.y0 < 1)) break;
+            images.push({ id: typeof a[0] === 'string' ? a[0] : null, inline: typeof a[0] !== 'string' ? a[0] : null, x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys), art: inArtifact() });
+            break;
+          }
+          default: break;
+        }
+      }
+      // Text, with artifact marking from the marked content in the text stream.
+      const tc = await page.getTextContent({ includeMarkedContent: true });
+      const items = []; const tmc = [];
+      for (const it of tc.items) {
+        if (it.type === 'beginMarkedContent' || it.type === 'beginMarkedContentProps') { tmc.push(it.tag === 'Artifact'); continue; }
+        if (it.type === 'endMarkedContent') { tmc.pop(); continue; }
+        if (typeof it.str !== 'string' || !it.str.trim().length) continue; // spaces come back from the gaps between words
+        const t = it.transform; const size = Math.hypot(t[2], t[3]) || it.height || 10;
+        if (Math.abs(t[1]) > 0.01 * size || Math.abs(t[2]) > 0.01 * size) continue; // rotated text is left out
+        const [x, y] = toTop(t[4], t[5]);
+        let fo = null; try { fo = page.commonObjs.get(it.fontName); } catch (e) { /* not loaded */ }
+        const fi = fontInfo(fo && fo.name);
+        // Colour: the text-drawing call that starts at or just before this piece on the same baseline.
+        let best = null;
+        for (const s of shows) if (Math.abs(s.y - y) < 0.8 && s.x <= x + 0.8 && (!best || s.x > best.x)) best = s;
+        // Text clipped away (for example in a table row Word made almost zero high) is not shown.
+        if (best && best.clip) { const cl = best.clip, cy = y - size * 0.3; if (cy < cl.y0 - 0.5 || cy > cl.y1 + 0.5 || x + it.width / 2 < cl.x0 - 0.5 || x + it.width / 2 > cl.x1 + 0.5) continue; }
+        items.push({ str: it.str, x0: x, x1: x + it.width, base: y, size, top: y - size * 0.78, bot: y + size * 0.22, ...fi, c: best ? best.c : [0, 0, 0], art: tmc.some((v) => v) || (best ? best.art : false) });
+      }
+      // Pictures as data URLs.
+      for (const im of images) {
+        try {
+          const obj = im.id ? await Promise.race([new Promise((ok) => { try { if (page.objs.has(im.id)) ok(page.objs.get(im.id)); else page.objs.get(im.id, ok); } catch (e) { ok(null); } }), new Promise((ok) => setTimeout(() => ok(null), 3000))]) : im.inline;
+          if (!obj) continue;
+          const cv = document.createElement('canvas'); cv.width = obj.width; cv.height = obj.height; const cx = cv.getContext('2d');
+          if (obj.bitmap) cx.drawImage(obj.bitmap, 0, 0);
+          else if (obj.data) {
+            const id = cx.createImageData(obj.width, obj.height); const src = obj.data, dst = id.data;
+            if (src.length === obj.width * obj.height * 4) dst.set(src);
+            else if (src.length === obj.width * obj.height * 3) { for (let s = 0, d = 0; s < src.length; s += 3, d += 4) { dst[d] = src[s]; dst[d + 1] = src[s + 1]; dst[d + 2] = src[s + 2]; dst[d + 3] = 255; } }
+            else if (src.length === obj.width * obj.height) { for (let s = 0, d = 0; s < src.length; s++, d += 4) { dst[d] = dst[d + 1] = dst[d + 2] = src[s]; dst[d + 3] = 255; } }
+            else continue;
+            cx.putImageData(id, 0, 0);
+          } else continue;
+          im.src = cv.toDataURL('image/png');
+        } catch (e) { /* skip picture */ }
+      }
+      // Links
+      let links = [];
+      try { links = (await page.getAnnotations()).filter((a) => a.subtype === 'Link' && a.url).map((a) => { const p0 = toTop(a.rect[0], a.rect[1]), p1 = toTop(a.rect[2], a.rect[3]); return { url: a.url, x0: Math.min(p0[0], p1[0]), x1: Math.max(p0[0], p1[0]), y0: Math.min(p0[1], p1[1]), y1: Math.max(p0[1], p1[1]) }; }); } catch (e) { /* none */ }
+      pages.push({ n, W, H, items, fills, strokes, images: images.filter((i) => i.src), links });
+    }
+    // ---------- 2. Page headers and footers ----------
+    const sig = (it) => it.str.trim() + '@' + Math.round(it.x0) + ',' + Math.round(it.base);
+    const counts = {}; for (const p of pages) for (const k of new Set(p.items.map(sig))) counts[k] = (counts[k] || 0) + 1;
+    const imgSig = (im) => Math.round(im.x0) + ',' + Math.round(im.y0) + ',' + Math.round(im.x1 - im.x0);
+    const icounts = {}; for (const p of pages) for (const k of new Set(p.images.map(imgSig))) icounts[k] = (icounts[k] || 0) + 1;
+    for (const p of pages) {
+      const band = (y) => y < p.H * 0.12 || y > p.H * 0.86;
+      const drop = (it) => it.art || (pages.length > 1 && band(it.base) && counts[sig(it)] >= Math.min(2, pages.length));
+      // Where the removed header and footer text sits: shapes of the page furniture beyond it go too.
+      const gone = p.items.filter(drop);
+      const footTop = Math.min(p.H, ...gone.filter((it) => it.base > p.H * 0.5).map((it) => it.top)) - 6;
+      const headBot = Math.max(0, ...gone.filter((it) => it.base <= p.H * 0.5).map((it) => it.bot)) + 6;
+      p.items = p.items.filter((it) => !drop(it));
+      // Page furniture shapes (header/footer boxes and lines) in the header and footer areas.
+      const furniture = (y0, y1) => (y0 >= footTop) || (y1 <= headBot && headBot > 6);
+      p.fills = p.fills.filter((r) => !(r.art && furniture(r.y0, r.y1)));
+      p.strokes = p.strokes.filter((sg) => !(sg.art && furniture(Math.min(sg.a[1], sg.b[1]), Math.max(sg.a[1], sg.b[1]))));
+      p.images = p.images.filter((im) => !im.art && !(pages.length > 1 && band((im.y0 + im.y1) / 2) && icounts[imgSig(im)] >= Math.min(2, pages.length)));
+      // Footer text that is drawn as plain text near the bottom on every page but differs slightly
+      // (page numbers) is handled above by position; any remaining text below the last footer line stays.
+    }
+
+    // ---------- 3. Underlines (a thin bar right under a run of text, the same length as it) ----------
+    for (const p of pages) {
+      const keep = [];
+      for (const r of p.fills) {
+        const h = r.y1 - r.y0, w = r.x1 - r.x0;
+        let used = false;
+        if (h <= 1.3 && w > 2) {
+          // Text on the line just above the bar, in the bar's colour.
+          const line = p.items.filter((it) => r.y0 >= it.base - 0.3 && r.y0 <= it.base + it.size * 0.28 && it.x1 > r.x0 - 1 && it.x0 < r.x1 + 1);
+          const same = (it) => Math.abs(it.c[0] - r.c[0]) + Math.abs(it.c[1] - r.c[1]) + Math.abs(it.c[2] - r.c[2]) < 40;
+          const startsAt = line.some((it) => Math.abs(it.x0 - r.x0) < 2.5 || (it.x0 < r.x0 && it.x1 > r.x0));
+          const endsAt = line.some((it) => Math.abs(it.x1 - r.x1) < 3 || (it.x0 < r.x1 && it.x1 > r.x1));
+          if (line.length && startsAt && endsAt && line.every(same)) {
+            for (const it of line) if (it.x0 >= r.x0 - 2.5 && it.x1 <= r.x1 + 3) { it.u = true; used = true; }
+          }
+        }
+        if (!used) keep.push(r);
+      }
+      p.fills = keep;
+    }
+
+    // ---------- 4. Tables from borders ----------
+    // Border pieces: thin filled bars and stroked lines, axis aligned.
+    const tol = 1.6;
+    for (const p of pages) {
+      const hs = [], vs = [];
+      for (const r of p.fills) {
+        const w = r.x1 - r.x0, h = r.y1 - r.y0;
+        if (isWhite(r.c)) continue; // white lines do not show
+        if (h <= 3 && w >= 3) hs.push({ x0: r.x0, x1: r.x1, y: (r.y0 + r.y1) / 2, t: Math.max(h, 0.5), c: r.c, z: r.z });
+        else if (w <= 3 && h >= 3) vs.push({ y0: r.y0, y1: r.y1, x: (r.x0 + r.x1) / 2, t: Math.max(w, 0.5), c: r.c, z: r.z });
+      }
+      for (const s of p.strokes) {
+        if (isWhite(s.c)) continue;
+        if (Math.abs(s.a[1] - s.b[1]) < 0.3 && Math.abs(s.a[0] - s.b[0]) >= 3) hs.push({ x0: Math.min(s.a[0], s.b[0]), x1: Math.max(s.a[0], s.b[0]), y: s.a[1], t: Math.max(s.w, 0.5), c: s.c, z: s.z });
+        else if (Math.abs(s.a[0] - s.b[0]) < 0.3 && Math.abs(s.a[1] - s.b[1]) >= 3) vs.push({ y0: Math.min(s.a[1], s.b[1]), y1: Math.max(s.a[1], s.b[1]), x: s.a[0], t: Math.max(s.w, 0.5), c: s.c, z: s.z });
+      }
+      // Lines painted over later by a filled area (cell shading, white boxes) do not show: drop them.
+      const covered = (x0, y0, x1, y1, z) => p.fills.some((f) => f.z > z && (f.x1 - f.x0) > 2 && (f.y1 - f.y0) > 2 && f.x0 <= x0 + 0.3 && f.x1 >= x1 - 0.3 && f.y0 <= y0 + 0.3 && f.y1 >= y1 - 0.3);
+      for (let k = hs.length - 1; k >= 0; k--) { const s0 = hs[k]; if (s0.z !== undefined && covered(s0.x0, s0.y - s0.t / 2, s0.x1, s0.y + s0.t / 2, s0.z)) hs.splice(k, 1); }
+      for (let k = vs.length - 1; k >= 0; k--) { const s0 = vs[k]; if (s0.z !== undefined && covered(s0.x - s0.t / 2, s0.y0, s0.x + s0.t / 2, s0.y1, s0.z)) vs.splice(k, 1); }
+      const shading = p.fills.filter((r) => (r.x1 - r.x0) > 3 && (r.y1 - r.y0) > 3 && !isWhite(r.c));
+      // Group border pieces that touch into tables.
+      const segs = [...hs.map((s) => ({ k: 'h', ...s })), ...vs.map((s) => ({ k: 'v', ...s }))];
+      const parent = segs.map((_, i) => i); const find = (i) => parent[i] === i ? i : (parent[i] = find(parent[i]));
+      const touch = (a, b) => {
+        if (a.k === 'h' && b.k === 'h') return Math.abs(a.y - b.y) < tol && a.x0 <= b.x1 + tol && b.x0 <= a.x1 + tol;
+        if (a.k === 'v' && b.k === 'v') return Math.abs(a.x - b.x) < tol && a.y0 <= b.y1 + tol && b.y0 <= a.y1 + tol;
+        const h = a.k === 'h' ? a : b, v = a.k === 'h' ? b : a;
+        return v.x >= h.x0 - tol && v.x <= h.x1 + tol && h.y >= v.y0 - tol && h.y <= v.y1 + tol;
+      };
+      for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) if (touch(segs[i], segs[j])) parent[find(i)] = find(j);
+      const groups = {}; segs.forEach((s, i) => { (groups[find(i)] = groups[find(i)] || []).push(s); });
+      p.tables = [];
+      for (const g of Object.values(groups)) {
+        const H2 = g.filter((s) => s.k === 'h'), V2 = g.filter((s) => s.k === 'v');
+        if (H2.length < 2 || V2.length < 2) continue;
+        const x0 = Math.min(...H2.map((s) => s.x0), ...V2.map((s) => s.x)), x1 = Math.max(...H2.map((s) => s.x1), ...V2.map((s) => s.x));
+        const y0 = Math.min(...V2.map((s) => s.y0), ...H2.map((s) => s.y)), y1 = Math.max(...V2.map((s) => s.y1), ...H2.map((s) => s.y));
+        if (x1 - x0 < 20 || y1 - y0 < 8) continue;
+        // A frame drawn around a picture is the picture's border, not a table.
+        const pic = p.images.find((im) => im.x0 >= x0 - 3 && im.x1 <= x1 + 3 && im.y0 >= y0 - 3 && im.y1 <= y1 + 3 && (im.x1 - im.x0) * (im.y1 - im.y0) > 0.6 * (x1 - x0) * (y1 - y0));
+        if (pic && !p.items.some((it) => inside(center(it), { x0, x1, y0, y1 }, 0) && !inside(center(it), pic, 0))) { const sg = H2[0]; pic.border = round(Math.max(0.5, sg.t), 2) + 'pt solid ' + rgb(sg.c); pic.x0 = Math.min(pic.x0, x0); pic.x1 = Math.max(pic.x1, x1); pic.y0 = Math.min(pic.y0, y0); pic.y1 = Math.max(pic.y1, y1); continue; }
+        p.tables.push({ x0, x1, y0, y1, hs: H2, vs: V2 });
+      }
+      // Shaded areas inside a table add grid lines too (cells told apart by colour, without borders).
+      p.shading = shading;
+    }
+
+    const cluster = (vals, d = 1.5) => {
+      const s = [...vals].sort((a, b) => a - b); const out = [];
+      for (const v of s) { if (out.length && v - out[out.length - 1].v <= d) { const o = out[out.length - 1]; o.sum += v; o.n++; o.v = o.sum / o.n; } else out.push({ v, sum: v, n: 1 }); }
+      return out.map((o) => o.v);
+    };
+    const coverH = (segs, y, xa, xb) => { let cov = 0; const parts = segs.filter((s) => Math.abs(s.y - y) < tol && s.x1 > xa && s.x0 < xb).map((s) => [Math.max(xa, s.x0), Math.min(xb, s.x1)]).sort((a, b) => a[0] - b[0]); let cur = xa; for (const [a, b] of parts) { if (b > cur) { cov += b - Math.max(a, cur); cur = b; } } return cov / Math.max(0.1, xb - xa); };
+    const coverV = (segs, x, ya, yb) => { let cov = 0; const parts = segs.filter((s) => Math.abs(s.x - x) < tol && s.y1 > ya && s.y0 < yb).map((s) => [Math.max(ya, s.y0), Math.min(yb, s.y1)]).sort((a, b) => a[0] - b[0]); let cur = ya; for (const [a, b] of parts) { if (b > cur) { cov += b - Math.max(a, cur); cur = b; } } return cov / Math.max(0.1, yb - ya); };
+    const segAt = (segs, k, pos, a, b) => segs.find((s) => k === 'h' ? (Math.abs(s.y - pos) < tol && s.x1 > a && s.x0 < b) : (Math.abs(s.x - pos) < tol && s.y1 > a && s.y0 < b));
+    // ---------- 5. Text layout: lines, paragraphs, lists ----------
+    const spaceW = (sz) => sz * 0.23;
+    const buildLines = (items) => {
+      const its = [...items].sort((a, b) => a.base - b.base || a.x0 - b.x0);
+      const lines = [];
+      // Main text first (largest sizes), then small raised/lowered pieces join the line they overlap.
+      for (const it of its) {
+        let ln = null;
+        for (const l of lines) {
+          const ov = Math.min(l.bot, it.bot) - Math.max(l.top, it.top);
+          if (Math.abs(l.base - it.base) < Math.max(1, Math.min(l.size, it.size) * 0.3) || (ov > Math.min(l.bot - l.top, it.bot - it.top) * 0.45 && it.x0 > l.x0 - 1 && it.x0 < l.x1 + l.size * 3 && it.size < l.size * 0.85)) { ln = l; break; }
+          if (ov > Math.min(l.bot - l.top, it.bot - it.top) * 0.6 && it.size >= l.size * 0.85 && Math.abs(l.base - it.base) < it.size * 0.5) { ln = l; break; }
+        }
+        if (!ln) { ln = { items: [], base: it.base, size: it.size, top: it.top, bot: it.bot, x0: it.x0, x1: it.x1 }; lines.push(ln); }
+        ln.items.push(it);
+        if (it.size > ln.size * 1.05) { ln.size = it.size; ln.base = it.base; }
+        ln.top = Math.min(ln.top, it.top); ln.bot = Math.max(ln.bot, it.bot); ln.x0 = Math.min(ln.x0, it.x0); ln.x1 = Math.max(ln.x1, it.x1);
+      }
+      for (const l of lines) {
+        l.items.sort((a, b) => a.x0 - b.x0);
+        const main = l.items.filter((i) => i.size >= l.size * 0.85);
+        l.base = main.length ? main.reduce((a, i) => a + i.base, 0) / main.length : l.base;
+        for (const i of l.items) { if (i.size < l.size * 0.85) { if (i.base < l.base - l.size * 0.12) i.va = 'sup'; else if (i.base > l.base + l.size * 0.08) i.va = 'sub'; } }
+        // Bullet or number at the start, followed by a gap.
+        const f = l.items[0]; const nx = l.items[1];
+        const txt = f.str.trim();
+        const isBullet = /^[•·▪■◦●○‣∙§o\-–]$/.test(txt) && (f.symbol || /^[•·▪■◦●○‣∙§]$/.test(txt) || /courier/i.test(f.family));
+        const isNum = /^(\d{1,3}|[a-zA-Z]|[ivxlc]{1,5})[.)]$/.test(txt);
+        const nxt = l.items.slice(1).find((i) => i.str.trim());
+        if ((isBullet || isNum) && nxt && nxt.x0 - f.x1 > (isBullet ? 0.8 : Math.max(3, f.size * 0.3))) {
+          l.marker = { kind: isNum ? 'ol' : 'ul', txt, type: isNum ? (/^\d/.test(txt) ? '1' : /^[ivxlc]+[.)]$/.test(txt) ? 'i' : /^[a-z]/.test(txt) ? 'a' : 'A') : (/^o$/.test(txt) || txt === '◦' || txt === '○' ? 'circle' : /[▪■§]/.test(txt) ? 'square' : 'disc'), x: f.x0 };
+          l.items = l.items.slice(1); while (l.items.length > 1 && !l.items[0].str.trim()) l.items.shift(); l.tx0 = l.items[0].x0;
+        } else l.tx0 = l.x0;
+      }
+      lines.sort((a, b) => a.top - b.top || a.x0 - b.x0);
+      return lines;
+    };
+    const runsHtml = (items, links) => {
+      let html = ''; let prev = null; let open = null;
+      const key = (i) => [i.family, i.bold, i.italic, round(i.size, 1), i.c.join(','), i.va || '', i.u ? 1 : 0].join('|');
+      const flush = () => { if (open) { html += open.text + (open.va ? '</' + open.va + '>' : '') + '</span>'; open = null; } };
+      for (const it of items) {
+        let s = it.str;
+        if (prev) {
+          const gap = it.x0 - prev.x1;
+          if (gap > spaceW(Math.min(prev.size, it.size)) * 0.6 && !/\s$/.test(prev.str) && !/^\s/.test(s)) s = ' ' + s;
+        }
+        const k = key(it);
+        if (!open || open.k !== k) {
+          flush();
+          const sty = ['font-family: ' + famCss(it.family), 'font-size: ' + round(it.va ? (prev ? prev.size : it.size / 0.65) : it.size, 1) + 'pt'];
+          if (it.bold) sty.push('font-weight: bold'); if (it.italic) sty.push('font-style: italic');
+          if (!(it.c[0] < 8 && it.c[1] < 8 && it.c[2] < 8)) sty.push('color: ' + rgb(it.c));
+          if (it.u) sty.push('text-decoration: underline');
+          open = { k, text: '', va: it.va };
+          html += '<span style="' + sty.join('; ') + ';">' + (it.va ? '<' + it.va + ' style="line-height: 0;">' : '');
+        }
+        open.text += esc(s.replace(/[]/g, '•'));
+        prev = it;
+      }
+      flush();
+      // Links: wrap the text of a line that sits inside a link area.
+      return html;
+    };
+    const lineHtml = (l, links) => {
+      let html = runsHtml(l.items, links);
+      const lk = links && links.find((k) => l.items.length && l.items.every((i) => i.x0 >= k.x0 - 1 && i.x1 <= k.x1 + 1 && i.base >= k.y0 - 2 && i.top <= k.y1 + 2));
+      if (lk) html = '<a href="' + esc(lk.url) + '">' + html + '</a>';
+      else if (links) {
+        // Part of a line is a link: wrap the items inside it.
+        for (const k of links) {
+          const inK = l.items.filter((i) => i.x0 >= k.x0 - 1 && i.x1 <= k.x1 + 1 && i.base >= k.y0 - 2 && i.top <= k.y1 + 2);
+          if (inK.length && inK.length < l.items.length) {
+            const before = l.items.filter((i) => i.x1 <= inK[0].x0 + 0.5 && !inK.includes(i)), after = l.items.filter((i) => i.x0 >= inK[inK.length - 1].x1 - 0.5 && !inK.includes(i));
+            if (before.length + inK.length + after.length === l.items.length) {
+              const lead = inK[0].x0 - (before.length ? before[before.length - 1].x1 : inK[0].x0) > spaceW(inK[0].size) * 0.6 ? ' ' : '';
+              const trail = after.length && after[0].x0 - inK[inK.length - 1].x1 > spaceW(inK[0].size) * 0.6 ? ' ' : '';
+              html = runsHtml(before, null) + lead + '<a href="' + esc(k.url) + '">' + runsHtml(inK, null) + '</a>' + trail + runsHtml(after, null);
+            }
+            break;
+          }
+        }
+      }
+      return html;
+    };
+    const firstWordW = (l) => { const it = l.items[0]; if (!it) return 0; const w = it.str.trim().split(/\s+/)[0] || ''; return (it.x1 - it.x0) * (w.length / Math.max(1, it.str.length)); };
+    // Lays out a box of text (page body part or table cell) as paragraphs and lists.
+    const layoutText = (items, box, links, startGap = 0, useLocal = true) => {
+      const lines = buildLines(items);
+      if (!lines.length) return '';
+      const left = box.x0, right = box.x1;
+      // The right edge of the text column around each line (next to a picture it is narrower).
+      const localRight = lines.map((l, i) => Math.max(...lines.filter((o, j) => Math.abs(j - i) <= 4 && o.x0 < l.x1 && o.x1 > l.x0).map((o) => o.x1)));
+      const blocks = []; let cur = null;
+      for (let i = 0; i < lines.length; i++) {
+        const l = lines[i], prev = lines[i - 1];
+        const pitch = prev ? l.base - prev.base : 0;
+        const normal = (prev ? Math.max(prev.size, l.size) : l.size) * 1.22;
+        let brk = !cur || !!l.marker;
+        if (cur && !brk) {
+          const p0 = cur.lines[cur.lines.length - 1];
+          if (pitch > normal * 1.25 + 1) brk = true;                                   // extra space: new paragraph
+          else if (p0.x1 + spaceW(l.size) + firstWordW(l) < (useLocal ? Math.min(right, localRight[i - 1]) : right) - 3 && !cur.centered) brk = true; // short line: hard break
+          else if (Math.abs(l.tx0 - cur.textX) > 3 && !(cur.lines.length === 1 && cur.marker)) brk = true; // different indent
+          else if (Math.abs(l.size - p0.size) > 1.5) brk = true;
+        }
+        if (brk) {
+          const gap = prev ? Math.max(0, pitch - normal) : startGap;
+          cur = { lines: [l], marker: l.marker || null, textX: l.tx0, gapBefore: gap, centered: false };
+          blocks.push(cur);
+        } else { cur.lines.push(l); if (cur.marker) cur.textX = cur.lines[1] ? cur.lines[1].tx0 : cur.textX; }
+      }
+      // Alignment per block. Text that starts at the usual left margin is not centred.
+      const starts = {}; for (const l of lines) { const k = Math.round(l.tx0); starts[k] = (starts[k] || 0) + 1; }
+      const domKey = Object.keys(starts).sort((a, b) => starts[b] - starts[a])[0];
+      const domLeft = blocks.length > 1 && starts[domKey] >= 2 ? +domKey : null;
+      for (const b of blocks) {
+        const lg = b.lines.map((l) => l.tx0 - left), rg = b.lines.map((l) => right - l.x1);
+        const centered = b.lines.every((l, i) => Math.abs(lg[i] - rg[i]) < 3 && lg[i] > 4 && (domLeft === null || Math.abs(l.tx0 - domLeft) > 4)) && !b.marker;
+        const rightAl = !centered && b.lines.every((l, i) => rg[i] < 3 && lg[i] > 20);
+        const justify = !centered && b.lines.length >= 2 && b.lines.slice(0, -1).every((l, i) => rg[i] < 2.5) && b.lines.slice(0, -1).some((l) => l.items.length > 2);
+        b.align = centered ? 'center' : rightAl ? 'right' : justify ? 'justify' : null;
+        b.indent = Math.max(0, Math.min(...b.lines.map((l) => l.tx0)) - left);
+        const pitches = b.lines.slice(1).map((l, i) => l.base - b.lines[i].base).filter((v) => v > 0);
+        const size = Math.min(...b.lines.map((l) => l.size));
+        b.size = size;
+        b.lh = pitches.length ? round(pitches.sort((x, y) => x - y)[Math.floor(pitches.length / 2)] / Math.max(...b.lines.map((l) => l.size)), 2) : 1.22;
+        if (!(b.lh > 0.9 && b.lh < 3)) b.lh = 1.22;
+      }
+      // Lists: consecutive blocks with markers become one list; nesting by marker position.
+      let html = '';
+      const pStyle = (b, extra) => {
+        const s = ['margin-top: ' + round(b.gapBefore, 1) + 'pt', 'margin-bottom: 0pt', 'line-height: ' + b.lh, 'font-size: ' + round(b.size, 1) + 'pt'];
+        const fam = b.lines[0].items[0] ? b.lines[0].items[0].family : null; if (fam) s.push('font-family: ' + famCss(fam));
+        if (b.align) s.push('text-align: ' + b.align);
+        if (extra) s.push(...extra);
+        return s.join('; ') + ';';
+      };
+      const body = (b) => b.lines.map((l) => lineHtml(l, links)).join(b.align === 'center' || b.align === 'right' ? '<br>' : ' ').replace(/ {2,}/g, ' ');
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        if (!b.marker) { html += '<p style="' + pStyle(b, b.indent > 2 ? ['margin-left: ' + round(b.indent, 1) + 'pt'] : null) + '">' + body(b) + '</p>'; continue; }
+        // Collect the list.
+        const run = []; let j = i;
+        while (j < blocks.length && blocks[j].marker) { run.push(blocks[j]); j++; }
+        i = j - 1;
+        const stack = [];
+        for (const it of run) {
+          const mk = it.marker;
+          while (stack.length && mk.x < stack[stack.length - 1].x - 3) { html += '</li></' + stack.pop().tag + '>'; }
+          const top = stack[stack.length - 1];
+          if (!top || mk.x > top.x + 3 || top.tag !== mk.kind) {
+            if (top && Math.abs(mk.x - top.x) <= 3) { html += '</li></' + stack.pop().tag + '>'; }
+            const pad = Math.max(10, it.textX - mk.x + (stack.length ? 0 : mk.x - left));
+            const attrs = mk.kind === 'ol' ? (mk.type !== '1' ? ' type="' + mk.type + '"' : '') + (/^\d+/.test(mk.txt) && parseInt(mk.txt, 10) > 1 ? ' start="' + parseInt(mk.txt, 10) + '"' : '') : '';
+            const lst = mk.kind === 'ul' && mk.type !== 'disc' ? ' list-style-type: ' + mk.type + ';' : '';
+            html += '<' + mk.kind + attrs + ' style="margin-top: ' + round(it.gapBefore, 1) + 'pt; margin-bottom: 0pt; padding-left: ' + round(pad, 1) + 'pt;' + lst + '">';
+            stack.push({ tag: mk.kind, x: mk.x });
+            html += '<li style="' + pStyle({ ...it, gapBefore: 0 }) + '">' + body(it);
+          } else {
+            html += '</li><li style="' + pStyle(it) + '">' + body(it);
+          }
+        }
+        while (stack.length) html += '</li></' + stack.pop().tag + '>';
+      }
+      return html;
+    };
+
+    // ---------- 6. Build each table ----------
+    const buildTable = (p, t, items, nestedOf) => {
+      // Column and row positions: the lines themselves, then where a line really stops inside the table
+      // (no other piece continues it), then shading edges that are well away from any line.
+      const baseX = cluster(t.vs.map((s) => s.x).concat([t.x0, t.x1]), 2.2), baseY = cluster(t.hs.map((s) => s.y).concat([t.y0, t.y1]), 2.2);
+      const far = (v, arr, d) => arr.every((a) => Math.abs(a - v) > d);
+      const xs = baseX.slice(), ys = baseY.slice();
+      for (const sg of t.hs) for (const e of [sg.x0, sg.x1]) {
+        if (e <= t.x0 + 3 || e >= t.x1 - 3) continue;
+        const continued = t.hs.some((o) => o !== sg && Math.abs(o.y - sg.y) < tol && o.x0 <= e + tol && o.x1 >= e - tol && (o.x0 < e - 1 || o.x1 > e + 1));
+        if (!continued && far(e, xs, 4)) xs.push(e);
+      }
+      for (const sg of t.vs) for (const e of [sg.y0, sg.y1]) {
+        if (e <= t.y0 + 3 || e >= t.y1 - 3) continue;
+        const continued = t.vs.some((o) => o !== sg && Math.abs(o.x - sg.x) < tol && o.y0 <= e + tol && o.y1 >= e - tol && (o.y0 < e - 1 || o.y1 > e + 1));
+        if (!continued && far(e, ys, 4)) ys.push(e);
+      }
+      for (const r of p.shading) if (r.x0 >= t.x0 - 1 && r.x1 <= t.x1 + 1 && r.y0 >= t.y0 - 1 && r.y1 <= t.y1 + 1) {
+        for (const e of [r.x0, r.x1]) if (far(e, xs, 8)) xs.push(e);
+        for (const e of [r.y0, r.y1]) if (far(e, ys, 8)) ys.push(e);
+      }
+      const X = cluster(xs, 2.2), Y = cluster(ys, 2.2);
+
+      const nC = X.length - 1, nR = Y.length - 1;
+      if (nC < 1 || nR < 1) return null;
+      const id = []; for (let r = 0; r < nR; r++) { id.push([]); for (let c = 0; c < nC; c++) id[r].push(r * nC + c); }
+      const par = Array.from({ length: nR * nC }, (_, i) => i); const fd = (i) => par[i] === i ? i : (par[i] = fd(par[i]));
+      const cellBox = (r, c) => ({ x0: X[c], x1: X[c + 1], y0: Y[r], y1: Y[r + 1] });
+      const txtIn = (b) => items.filter((it) => inside(center(it), b, 0.2));
+      const fillAt = (b) => { const cx = (b.x0 + b.x1) / 2, cy = (b.y0 + b.y1) / 2; let best = null; for (const r of p.shading) if (cx > r.x0 && cx < r.x1 && cy > r.y0 && cy < r.y1 && (!best || (r.x1 - r.x0) * (r.y1 - r.y0) < (best.x1 - best.x0) * (best.y1 - best.y0))) best = r; return best ? best.c.join(',') : ''; };
+      // Rows first: a cell whose text runs over a missing row line, or an empty cell under a cell with
+      // text and no line between them, spans both rows. Columns: only when text runs over the column line.
+      for (let c = 0; c < nC; c++) for (let r = 0; r + 1 < nR; r++) {
+        const a = cellBox(r, c), b = cellBox(r + 1, c);
+        if (coverH(t.hs, Y[r + 1], X[c], X[c + 1]) > 0.5) continue;
+        if (fillAt(a) !== fillAt(b)) continue;
+        const crosses = items.some((it) => it.top < Y[r + 1] - 0.5 && it.bot > Y[r + 1] + 0.5 && center(it)[0] > X[c] && center(it)[0] < X[c + 1]);
+        const ta = txtIn(a).length, tb = txtIn(b).length;
+        // An empty cell beside merged neighbours only joins when its own column has no line between.
+        if (crosses || (!ta && !tb) || (!tb && ta && coverV(t.vs, X[c + 1], Y[r + 1], Y[r + 2]) + coverV(t.vs, X[c], Y[r + 1], Y[r + 2]) > 0)) par[fd(id[r + 1][c])] = fd(id[r][c]);
+        else if (!ta && tb) par[fd(id[r + 1][c])] = fd(id[r][c]);
+      }
+      for (let r = 0; r < nR; r++) for (let c = 0; c + 1 < nC; c++) {
+        if (coverV(t.vs, X[c + 1], Y[r], Y[r + 1]) > 0.5) continue;
+        const a = cellBox(r, c), b = cellBox(r, c + 1);
+        if (fillAt(a) !== fillAt(b)) continue;
+        const crosses = items.some((it) => it.x0 < X[c + 1] - 1 && it.x1 > X[c + 1] + 1 && center(it)[1] > Y[r] && center(it)[1] < Y[r + 1]);
+        if (crosses) par[fd(id[r][c + 1])] = fd(id[r][c]);
+      }
+      // Groups must be rectangles; otherwise undo.
+      const groupsC = {};
+      for (let r = 0; r < nR; r++) for (let c = 0; c < nC; c++) { const g = fd(id[r][c]); (groupsC[g] = groupsC[g] || []).push([r, c]); }
+      for (const [g, cells] of Object.entries(groupsC)) {
+        const rs = cells.map((x) => x[0]), cs = cells.map((x) => x[1]);
+        const r0 = Math.min(...rs), r1 = Math.max(...rs), c0 = Math.min(...cs), c1 = Math.max(...cs);
+        if ((r1 - r0 + 1) * (c1 - c0 + 1) !== cells.length) { for (const [r, c] of cells) par[id[r][c]] = id[r][c]; }
+      }
+      for (let i = 0; i < par.length; i++) par[i] = fd(i);
+      const cells = {};
+      for (let r = 0; r < nR; r++) for (let c = 0; c < nC; c++) { const g = par[id[r][c]]; if (!cells[g]) cells[g] = { r0: r, c0: c, r1: r, c1: c }; const k = cells[g]; k.r1 = Math.max(k.r1, r); k.c1 = Math.max(k.c1, c); }
+      // Drop rows that are only a border gap (very thin, no text).
+      const colsW = X.slice(1).map((v, i) => v - X[i]);
+      let html = '<table style="border-collapse: collapse; width: ' + round(X[nC] - X[0], 1) + 'pt;"><colgroup>' + colsW.map((w) => '<col style="width: ' + round(w, 1) + 'pt;">').join('') + '</colgroup><tbody>';
+      const used = new Set();
+      for (let r = 0; r < nR; r++) {
+        const rowCells = Object.values(cells).filter((k) => k.r0 === r).sort((a, b) => a.c0 - b.c0);
+        const rowH = Y[r + 1] - Y[r];
+        if (!rowCells.length) { html += '<tr style="height: ' + round(rowH, 1) + 'pt;"></tr>'; continue; }
+        html += '<tr>';
+        for (const k of rowCells) {
+          const b = { x0: X[k.c0], x1: X[k.c1 + 1], y0: Y[k.r0], y1: Y[k.r1 + 1] };
+          const its = items.filter((it) => !used.has(it) && inside(center(it), b, 0.3));
+          its.forEach((it) => used.add(it));
+          const sty = [];
+          const bd = (side) => {
+            let s = null;
+            if (side === 'top') s = segAt(t.hs, 'h', b.y0, b.x0 + 1, b.x1 - 1);
+            if (side === 'bottom') s = segAt(t.hs, 'h', b.y1, b.x0 + 1, b.x1 - 1);
+            if (side === 'left') s = segAt(t.vs, 'v', b.x0, b.y0 + 1, b.y1 - 1);
+            if (side === 'right') s = segAt(t.vs, 'v', b.x1, b.y0 + 1, b.y1 - 1);
+            const cov = side === 'top' ? coverH(t.hs, b.y0, b.x0, b.x1) : side === 'bottom' ? coverH(t.hs, b.y1, b.x0, b.x1) : side === 'left' ? coverV(t.vs, b.x0, b.y0, b.y1) : coverV(t.vs, b.x1, b.y0, b.y1);
+            return s && cov > 0.5 ? round(Math.max(0.5, s.t), 2) + 'pt solid ' + rgb(s.c) : 'none';
+          };
+          for (const side of ['top', 'right', 'bottom', 'left']) sty.push('border-' + side + ': ' + bd(side));
+          const f = fillAt(b); if (f) sty.push('background-color: rgb(' + f.split(',').map((v) => Math.round(+v)).join(', ') + ')');
+          // Padding from where the text starts; vertical alignment from the space above and below.
+          const lines = its.length ? buildLines(its) : [];
+          const tx0 = lines.length ? Math.min(...lines.map((l) => l.marker ? l.marker.x : l.x0)) : b.x0 + 5.4;
+          const padL = Math.max(0, Math.min(8, tx0 - b.x0 - 0.5));
+          const padR = lines.length ? Math.max(0, Math.min(padL, Math.min(...lines.map((l) => b.x1 - l.x1)) - 0.5)) : padL;
+          sty.push('padding: 0.5pt ' + round(padR, 1) + 'pt 0.5pt ' + round(padL, 1) + 'pt');
+          if (lines.length) {
+            const above = Math.min(...lines.map((l) => l.top)) - b.y0, below = b.y1 - Math.max(...lines.map((l) => l.bot));
+            if (above > 4 && Math.abs(above - below) < Math.max(3, (above + below) * 0.2)) sty.push('vertical-align: middle');
+            else if (above > below + 6 && below < 4) sty.push('vertical-align: bottom');
+            else sty.push('vertical-align: top');
+          } else sty.push('vertical-align: top');
+          const inner = { x0: b.x0 + padL, x1: b.x1 - padR, y0: b.y0, y1: b.y1 };
+          // Tables inside this cell.
+          const kidsT = (nestedOf.get(t) || []).filter((n) => n.x0 >= b.x0 - 1 && n.x1 <= b.x1 + 1 && n.y0 >= b.y0 - 1 && n.y1 <= b.y1 + 1);
+          const content = flowBlocks(p, its, inner, kidsT, nestedOf, true);
+          const span = (k.c1 > k.c0 ? ' colspan="' + (k.c1 - k.c0 + 1) + '"' : '') + (k.r1 > k.r0 ? ' rowspan="' + (k.r1 - k.r0 + 1) + '"' : '');
+          html += '<td' + span + ' style="' + sty.join('; ') + ';">' + (content || '<p style="margin: 0; font-size: 1pt; line-height: 1;">&nbsp;</p>') + '</td>';
+        }
+        html += '</tr>';
+      }
+      html += '</tbody></table>';
+      return html;
+    };
+
+    // ---------- 7. Flow: text, tables, shaded bars and pictures, top to bottom ----------
+    // Returns HTML for the content of a box: tables (with their text), pictures, shaded bars and text.
+    function flowBlocks(p, items, box, tables, nestedOf, inCell) {
+      const parts = [];
+      let rest = items.slice();
+      for (const t of tables) {
+        const tIts = rest.filter((it) => inside(center(it), t, 0.5));
+        rest = rest.filter((it) => !tIts.includes(it));
+        parts.push({ y: t.y0, x: t.x0, html: buildTable(p, t, tIts, nestedOf), table: t, bottom: t.y1 });
+      }
+      if (!inCell) {
+        // Shaded bars outside tables (headings on a coloured background).
+        for (const r of p.shading) {
+          if (p.tables.some((t) => r.x0 >= t.x0 - 1 && r.x1 <= t.x1 + 1 && r.y0 >= t.y0 - 1 && r.y1 <= t.y1 + 1)) continue;
+          if (r.x0 < box.x0 - 30 || r.x1 > box.x1 + 30) { /* allow slightly wider bars */ }
+          const its = rest.filter((it) => inside(center(it), r, 0.5));
+          if (!its.length) continue;
+          rest = rest.filter((it) => !its.includes(it));
+          const lines = buildLines(its);
+          const above = Math.min(...lines.map((l) => l.top)) - r.y0, below = r.y1 - Math.max(...lines.map((l) => l.bot));
+          const inner = layoutText(its, { x0: r.x0, x1: r.x1 }, p.links).replace(/margin-top: [\d.]+pt/, 'margin-top: 0pt');
+          const ml = r.x0 - box.x0, mr = box.x1 - r.x1;
+          parts.push({ y: r.y0, x: r.x0, html: '<div style="background-color: ' + rgb(r.c) + '; padding: ' + round(Math.max(0, above - 1), 1) + 'pt ' + 2 + 'pt ' + round(Math.max(0, below - 1), 1) + 'pt;' + (Math.abs(ml) > 3 ? ' margin-left: ' + round(ml, 1) + 'pt;' : '') + (Math.abs(mr) > 3 ? ' margin-right: ' + round(mr, 1) + 'pt;' : '') + '">' + inner + '</div>', bar: r, bottom: r.y1 });
+        }
+      }
+      // Pictures.
+      const pics = p.images.filter((im) => inside([(im.x0 + im.x1) / 2, (im.y0 + im.y1) / 2], box, 1) && !im.placed);
+      for (const im of pics) {
+        const inTable = !inCell && p.tables.some((t) => inside([(im.x0 + im.x1) / 2, (im.y0 + im.y1) / 2], t, 0));
+        if (inTable) continue;
+        im.placed = true;
+        parts.push({ y: im.y0, x: im.x0, img: im });
+      }
+      // Text: split into blocks between the tables/bars by vertical position.
+      const anchors = parts.filter((q) => !q.img).sort((a, b) => a.y - b.y);
+      const textParts = [];
+      const bands = [];
+      let lastY = -1e9;
+      for (const a of anchors) { bands.push([lastY, a.y]); lastY = a.table ? a.table.y1 : a.bar.y1; }
+      bands.push([lastY, 1e9]);
+      // Floating pictures: text beside a picture (on its side) goes into a box with the picture.
+      for (const q of parts.filter((x) => x.img)) {
+        const im = q.img; const w = im.x1 - im.x0; const bw = box.x1 - box.x0;
+        if (w > bw * 0.7) { q.html = '<p style="margin: 0; text-align: ' + (Math.abs((im.x0 + im.x1) / 2 - (box.x0 + box.x1) / 2) < 10 ? 'center' : 'left') + ';"><img src="' + im.src + '" width="' + Math.round(w / 0.75) + '" style="width: ' + round(w, 1) + 'pt; max-width: 100%; height: auto;"></p>'; continue; }
+        const rightSide = (im.x0 + im.x1) / 2 > (box.x0 + box.x1) / 2;
+        // Text in the picture's column, close above or below it, belongs to the box (title, caption).
+        const colX0 = im.x0 - 8, colX1 = im.x1 + 40;
+        const near = rest.filter((it) => (rightSide ? it.x0 >= colX0 : it.x1 <= im.x1 + 8) && it.top >= im.y0 - 40 && it.bot <= im.y1 + 30);
+        rest = rest.filter((it) => !near.includes(it));
+        const above = near.filter((it) => it.bot <= im.y0 + 2), below = near.filter((it) => it.top >= im.y1 - 2);
+        const bx = { x0: Math.min(im.x0, ...near.map((i) => i.x0)), x1: Math.max(im.x1, ...near.map((i) => i.x1)) };
+        const pct = round(Math.min(60, Math.max(15, (bx.x1 - bx.x0 + 6) / bw * 100)), 1);
+        const top = Math.min(im.y0, ...near.map((i) => i.top));
+        q.y = top;
+        q.html = '<div style="float: ' + (rightSide ? 'right' : 'left') + '; width: ' + pct + '%; margin: 0 ' + (rightSide ? '0 6pt 10pt' : '10pt 6pt 0') + ';">' + layoutText(above, bx, p.links) + '<p style="margin: 0;"><img src="' + im.src + '" width="' + Math.round(w / 0.75) + '" style="width: 100%; max-width: ' + round(w, 1) + 'pt; height: auto;' + (im.border ? ' border: ' + im.border + '; box-sizing: border-box;' : '') + '"></p>' + layoutText(below, bx, p.links) + '</div>';
+        q.float = true;
+      }
+      for (const [ya, yb] of bands) {
+        const its = rest.filter((it) => { const cy = center(it)[1]; return cy > ya && cy < yb; });
+        if (its.length) textParts.push({ y: Math.min(...its.map((i) => i.top)), its });
+      }
+      // A floating box goes just before the text it sits beside: split the text at the box's top.
+      for (const q of parts.filter((x) => x.float).sort((a, b) => a.y - b.y)) {
+        for (let k = 0; k < textParts.length; k++) {
+          const tp = textParts[k];
+          const before = tp.its.filter((i) => i.base < q.y + 2), after = tp.its.filter((i) => i.base >= q.y + 2);
+          if (before.length && after.length) { textParts.splice(k, 1, { y: tp.y, its: before }, { y: q.y + 0.01, its: after }); break; }
+        }
+      }
+      // Merge everything by position. Text bands are laid out against the box.
+      const all = [...parts.filter((q) => q.html !== undefined || q.img).map((q) => ({ y: q.y, html: q.html || '', float: q.float, bottom: q.bottom !== undefined ? q.bottom : (q.img ? q.img.y1 : undefined) })), ...textParts.map((t) => ({ y: t.y, its: t.its }))].sort((a, b) => a.y - b.y);
+      let html = '';
+      // Floats go just before the text they sit beside: split a text band at the float's top.
+      const finalParts = [];
+      for (const part of all) finalParts.push(part);
+      // Space between blocks as on the page.
+      let prevBottom = null;
+      for (const part of finalParts) {
+        if (part.its) {
+          const top = Math.min(...part.its.map((i) => i.top));
+          html += layoutText(part.its, box, p.links, prevBottom === null ? 0 : Math.max(0, round(top - prevBottom - 2.5, 1)), !inCell);
+          prevBottom = Math.max(...part.its.map((i) => i.bot));
+        } else {
+          let h = part.html;
+          if (prevBottom !== null && part.y - prevBottom > 4 && !part.float) h = h.replace(/^<(table|div|p) style="/, (m0, tg) => '<' + tg + ' style="margin-top: ' + round(part.y - prevBottom - 2, 1) + 'pt; ');
+          html += h;
+          if (!part.float) prevBottom = part.bottom !== undefined ? part.bottom : part.y;
+        }
+      }
+      return html;
+    }
+
+    // Nested tables: a table inside a cell of another one.
+    const out = [];
+    for (const p of pages) {
+      const nestedOf = new Map(); const tops = [];
+      const sorted = p.tables.slice().sort((a, b) => (b.x1 - b.x0) * (b.y1 - b.y0) - (a.x1 - a.x0) * (a.y1 - a.y0));
+      for (const t of sorted) {
+        const host = sorted.find((o) => o !== t && t.x0 >= o.x0 - 1 && t.x1 <= o.x1 + 1 && t.y0 >= o.y0 - 1 && t.y1 <= o.y1 + 1 && (o.x1 - o.x0) * (o.y1 - o.y0) > (t.x1 - t.x0) * (t.y1 - t.y0));
+        if (host) { if (!nestedOf.has(host)) nestedOf.set(host, []); nestedOf.get(host).push(t); }
+        else tops.push(t);
+      }
+      // Nested-table border pieces must not split the outer table's cells.
+      for (const [host, kids] of nestedOf) {
+        const inKid = (s) => kids.some((k) => s.k === 'h' ? (s.y >= k.y0 - 1 && s.y <= k.y1 + 1 && s.x0 >= k.x0 - 1 && s.x1 <= k.x1 + 1) : (s.x >= k.x0 - 1 && s.x <= k.x1 + 1 && s.y0 >= k.y0 - 1 && s.y1 <= k.y1 + 1));
+        host.hs = host.hs.filter((s) => !inKid({ k: 'h', ...s })); host.vs = host.vs.filter((s) => !inKid({ k: 'v', ...s }));
+      }
+      const allX = p.items.map((i) => i.x0).concat(p.tables.map((t) => t.x0), p.shading.map((r) => r.x0));
+      const allX1 = p.items.map((i) => i.x1).concat(p.tables.map((t) => t.x1), p.shading.map((r) => r.x1));
+      const box = { x0: allX.length ? Math.min(...allX) : 0, x1: allX1.length ? Math.max(...allX1) : p.W, y0: 0, y1: p.H };
+      p.box = box;
+      out.push(flowBlocks(p, p.items, box, tops.sort((a, b) => a.y0 - b.y0), nestedOf, false));
+    }
+    // Tables split over two pages become one table: join a table that ends a page with one that starts
+    // the next page when the columns are the same.
+    let html = '';
+    for (let i = 0; i < out.length; i++) {
+      let h = out[i];
+      if (i > 0) {
+        const prevEnds = /<\/table>\s*$/.test(html), thisStarts = /^\s*<table/.test(h);
+        if (prevEnds && thisStarts) {
+          const cg = (s) => (s.match(/<colgroup>.*?<\/colgroup>/) || [''])[0];
+          const lastTable = html.slice(html.lastIndexOf('<table'));
+          const firstTableEnd = h.indexOf('</table>') + 8;
+          if (cg(lastTable) && cg(lastTable) === cg(h.slice(0, firstTableEnd))) {
+            const body = h.slice(0, firstTableEnd).replace(/^[\s\S]*?<tbody>/, '').replace(/<\/tbody><\/table>$/, '');
+            html = html.replace(/<\/tbody><\/table>\s*$/, body + '</tbody></table>');
+            h = h.slice(firstTableEnd);
+          }
+        }
+      }
+      html += h;
+    }
+    return html;
+  }
+  // Column widths that keep words whole on the A4 page (see the same step for Word files): lay the
+  // tables out at the page width with whole words and keep the column widths the browser finds.
+  function wholeWordColumns(html) {
+    const fr = document.createElement('iframe');
+    fr.setAttribute('aria-hidden', 'true'); fr.tabIndex = -1;
+    fr.style.cssText = 'position:absolute;left:-10000px;top:0;width:1000px;height:800px;border:0;visibility:hidden';
+    document.body.appendChild(fr);
+    try {
+      const d = fr.contentDocument; d.open(); d.write('<!doctype html><html><head></head><body style="margin:0"></body></html>'); d.close();
+      const win = fr.contentWindow; const root = d.createElement('div'); root.innerHTML = html; d.body.appendChild(root);
+      const pageW = (geo && geo.contentPx) || 643;
+      root.style.width = pageW + 'px';
+      for (const t of root.querySelectorAll('table')) {
+        const cols = [...t.querySelectorAll(':scope > colgroup > col')];
+        if (!cols.length) continue;
+        const avail = t.parentElement ? t.parentElement.getBoundingClientRect().width : pageW;
+        const specW = parseFloat(t.style.width) / 0.75 || cols.reduce((a, c) => a + (parseFloat(c.style.width) || 0) / 0.75, 0);
+        const tw = Math.min(avail, specW);
+        if (!(tw > 0)) continue;
+        const keepW = t.style.width;
+        t.style.width = tw + 'px'; t.style.tableLayout = 'auto';
+        const row = [...t.rows].find((r) => r.cells.length === cols.length && [...r.cells].every((c) => c.colSpan === 1));
+        if (!row) { t.style.width = keepW; t.style.removeProperty('table-layout'); continue; }
+        const ws = [...row.cells].map((c) => c.getBoundingClientRect().width);
+        const sum = ws.reduce((a, b) => a + b, 0);
+        t.style.removeProperty('table-layout');
+        if (sum > tw + 1 || sum < 1) { t.style.width = keepW; continue; }
+        { const wi = ws.indexOf(Math.max(...ws)); for (let i = 0; i < ws.length; i++) if (i !== wi && ws[wi] - 2 > 40) { ws[i] += 2; ws[wi] -= 2; } } // a little room so rounding never splits a word
+        cols.forEach((c, i) => { c.style.width = toPt(ws[i]); });
+        t.style.width = toPt(tw);
+      }
+      root.style.removeProperty('width');
+      return root.innerHTML;
+    } catch (e) { return html; } finally { fr.remove(); }
   }
   async function pdfToHtml(buf) {
     await loadScript(LIBS.pdf);
     const lib = window.pdfjsLib; lib.GlobalWorkerOptions.workerSrc = LIBS.pdfWorker;
-    const pdf = await lib.getDocument({ data: buf }).promise;
-    const lines = [];
-    for (let n = 1; n <= pdf.numPages; n++) {
-      const page = await pdf.getPage(n);
-      const tc = await page.getTextContent();
-      const pageLines = [];
-      for (const it of tc.items) {
-        if (!('str' in it)) continue;
-        const y = it.transform[5], x = it.transform[4], size = Math.hypot(it.transform[2], it.transform[3]) || it.height || 0;
-        let ln = pageLines.find((l) => Math.abs(l.y - y) < Math.max(2, size * 0.4));
-        if (!ln) { ln = { y, size: 0, parts: [], page: n }; pageLines.push(ln); }
-        ln.parts.push({ x, str: it.str, w: it.width || 0 }); ln.size = Math.max(ln.size, size);
-      }
-      pageLines.sort((a, b) => b.y - a.y);
-      for (const l of pageLines) {
-        l.parts.sort((a, b) => a.x - b.x);
-        let txt = '', end = null;
-        for (const p of l.parts) { if (end !== null && p.x - end > l.size * 0.15 && !/\s$/.test(txt) && !/^\s/.test(p.str)) txt += ' '; txt += p.str; end = p.x + p.w; }
-        l.text = txt.replace(/\s+/g, ' ').trim();
-        if (l.text) lines.push(l);
-      }
-      page.cleanup();
-    }
-    if (!lines.length) throw new Error('no-text');
-    // Body size = the most common line size; bigger lines become headings.
-    const count = {}; for (const l of lines) { const k = Math.round(l.size); count[k] = (count[k] || 0) + l.text.length; }
-    const body = +Object.keys(count).sort((a, b) => count[b] - count[a])[0];
-    const out = []; let para = null;
-    const flush = () => { if (para) { out.push('<p>' + escHtml(para.text) + '</p>'); para = null; } };
-    for (let i = 0; i < lines.length; i++) {
-      const l = lines[i], prev = lines[i - 1];
-      const r = l.size / body;
-      if (r >= 1.15 && l.text.length < 200) {
-        flush();
-        const tag = r >= 1.6 ? 'h1' : r >= 1.3 ? 'h2' : 'h3';
-        const last = out[out.length - 1];
-        if (prev && prev.page === l.page && Math.round(prev.size) === Math.round(l.size) && last && last.startsWith('<' + tag + '>') && prev.y - l.y < l.size * 1.6)
-          out[out.length - 1] = last.replace('</' + tag + '>', ' ' + escHtml(l.text) + '</' + tag + '>');
-        else out.push('<' + tag + '>' + escHtml(l.text) + '</' + tag + '>');
-        continue;
-      }
-      const gap = prev && prev.page === l.page ? prev.y - l.y : Infinity;
-      const bullet = /^([•▪●◦‣\-–]|\d+[.)])\s/.test(l.text);
-      const newPara = !para || bullet || gap > l.size * 1.7 || (prev && prev.page !== l.page && /[.:!?]$/.test(para.text));
-      if (newPara) { flush(); para = { text: l.text }; }
-      else para.text = para.text.endsWith('-') && !para.text.endsWith(' -') ? para.text.slice(0, -1) + l.text : para.text + ' ' + l.text;
-    }
-    flush();
-    return out.join('\n');
+    const html = await pdfToHtmlRich(lib, buf);
+    if (!html || !new DOMParser().parseFromString(html, 'text/html').body.textContent.trim()) throw new Error('no-text');
+    return wholeWordColumns(html);
   }
   async function readFile(f) {
     const name = f.name || '';
@@ -1225,6 +2237,7 @@ input[type="number"] { width: 90px; }
       let html;
       try { html = isPdf ? await pdfToHtml(await f.arrayBuffer()) : await docxToHtml(await f.arrayBuffer()); }
       catch (e) {
+        if (window.console) console.error('File reader error:', e);
         const msg = String(e && e.message || e);
         if (/^Could not load/.test(msg)) toast('The ' + (isPdf ? 'PDF' : 'Word') + ' reader could not load. Check the internet connection and try again.');
         else if (msg === 'no-text') toast('This PDF has no text to read. It is probably a scan.');
@@ -1234,7 +2247,7 @@ input[type="number"] { width: 90px; }
       }
       if (!html.trim()) { toast('No content found in ' + name + '.'); return; }
       srcEl.value = html; state.isSample = false; state.fileName = name;
-      toast(isPdf ? 'Opened ' + name + '. Text and headings only: check tables and pictures.' : 'Opened ' + name);
+      toast(isPdf ? 'Opened ' + name + '. Compare the result with the PDF before saving.' : 'Opened ' + name);
       run(); return;
     }
     if (!/\.(html?|txt)$/i.test(name) && !/^text\//.test(f.type || '')) { toast('Open a .docx, .pdf, .html, .htm or .txt file.'); return; }
