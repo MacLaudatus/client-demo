@@ -1,0 +1,980 @@
+<!doctype html><html><head><meta charset=utf8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><style>:root{color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}html{scroll-padding-top:env(safe-area-inset-top,0px)}body{margin:0;padding:0;font:14px -apple-system,BlinkMacSystemFont,sans-serif;background:#fff;color:#000}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style></head><body>
+<title>eGuide HTML Cleaner</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Open+Sans:wght@400;600;700&family=Nunito:wght@800&display=swap">
+<style>
+/* Layout: a paste-in, copy-out tool on MEG brand tokens. Three real steps across the top,
+   the section HTML on the left, the verdict and the copy button on the right,
+   and the A4 comparison, cleaned HTML and page settings tucked into disclosures below. */
+:root {
+  --bg: #F6F8F9; --surface: #FFFFFF; --surface-2: #EDF1F3; --border: #DDE4E8; --border-strong: #C5D0D6;
+  --fg: #0B0F12; --muted: #51626C; --heading: #204A5F; --brand: #78C5B0; --brand-soft: #E4F3EF; --on-brand: #2E3944;
+  --link: #2471B3;
+  --gradient: linear-gradient(45deg, #78C5B0 0%, #1C9CD8 100%);
+  --ok-bg: #E4F3EF; --ok-fg: #20564B; --ok-dot: #559381;
+  --warn-bg: #FFE4DC; --warn-fg: #9A4228; --warn-dot: #FF7A59;
+  --bad-bg: #FBE1E7; --bad-fg: #B32547; --bad-dot: #E54A6C;
+  --info-bg: #D2ECF7; --info-fg: #1B4068; --info-dot: #1C9CD8;
+  --desk: #DDE4E8; --paper: #FFFFFF; --margin-guide: #5BB7E2;
+  --code-bg: #F6F8F9; --code-tag: #2471B3; --code-attr: #20564B; --code-val: #9A4228;
+  --shadow-sm: 0 1px 3px rgba(46,57,68,0.08), 0 1px 2px rgba(46,57,68,0.04);
+  --shadow-paper: 0 4px 12px rgba(46,57,68,0.14);
+  --focus: 0 0 0 3px rgba(28,156,216,0.35);
+  --font-body: 'Open Sans', 'Helvetica Neue', Arial, sans-serif;
+  --font-display: 'Nunito', 'Open Sans', Arial, sans-serif;
+  --font-mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --pill: 999px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11171B; --surface: #192126; --surface-2: #212B31; --border: #2C3840; --border-strong: #3C4B55;
+    --fg: #E9EFF2; --muted: #9AAAB3; --heading: #BBE2D7; --brand: #78C5B0; --brand-soft: #1D3A33; --on-brand: #0E1418;
+    --link: #7CCCF2;
+    --ok-bg: #1D3A33; --ok-fg: #BBE2D7; --ok-dot: #78C5B0;
+    --warn-bg: #3D2721; --warn-fg: #FFBCAC; --warn-dot: #FF7A59;
+    --bad-bg: #3F1E27; --bad-fg: #F5A3B6; --bad-dot: #E54A6C;
+    --info-bg: #16303F; --info-fg: #8DCEEB; --info-dot: #1C9CD8;
+    --desk: #0D1215; --paper: #FFFFFF; --margin-guide: #1C9CD8;
+    --code-bg: #0F1417; --code-tag: #7CCCF2; --code-attr: #93D1C0; --code-val: #E4C39F;
+    --shadow-sm: 0 1px 3px rgba(0,0,0,0.4); --shadow-paper: 0 4px 16px rgba(0,0,0,0.5);
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11171B; --surface: #192126; --surface-2: #212B31; --border: #2C3840; --border-strong: #3C4B55;
+  --fg: #E9EFF2; --muted: #9AAAB3; --heading: #BBE2D7; --brand: #78C5B0; --brand-soft: #1D3A33; --on-brand: #0E1418;
+  --link: #7CCCF2;
+  --ok-bg: #1D3A33; --ok-fg: #BBE2D7; --ok-dot: #78C5B0;
+  --warn-bg: #3D2721; --warn-fg: #FFBCAC; --warn-dot: #FF7A59;
+  --bad-bg: #3F1E27; --bad-fg: #F5A3B6; --bad-dot: #E54A6C;
+  --info-bg: #16303F; --info-fg: #8DCEEB; --info-dot: #1C9CD8;
+  --desk: #0D1215; --paper: #FFFFFF; --margin-guide: #1C9CD8;
+  --code-bg: #0F1417; --code-tag: #7CCCF2; --code-attr: #93D1C0; --code-val: #E4C39F;
+  --shadow-sm: 0 1px 3px rgba(0,0,0,0.4); --shadow-paper: 0 4px 16px rgba(0,0,0,0.5);
+  color-scheme: dark;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-body); font-size: 15px; line-height: 1.55; -webkit-font-smoothing: antialiased; }
+.topline { height: 4px; background: var(--gradient); }
+.wrap {
+  max-width: 1240px; margin: 0 auto;
+  padding-left: max(16px, env(safe-area-inset-left, 0px));
+  padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 28px 56px;
+  display: grid; gap: 24px;
+}
+header { display: grid; gap: 6px; }
+.overline { font-size: 11px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); margin: 0; }
+h1 { font-family: var(--font-display); font-weight: 800; font-size: clamp(26px, 4vw, 34px); line-height: 1.15; color: var(--heading); margin: 0; text-wrap: balance; }
+.lead { margin: 0; max-width: 66ch; color: var(--muted); }
+h2 { font-size: 17px; line-height: 1.3; margin: 0; color: var(--heading); font-weight: 700; }
+p { margin: 0; }
+.hint { font-size: 13px; color: var(--muted); }
+code { font-family: var(--font-mono); font-size: 0.92em; background: var(--surface-2); padding: 1px 5px; border-radius: 4px; }
+
+.steps { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; counter-reset: step; }
+.steps li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 12px; align-items: start; background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-md); padding: 12px 14px; counter-increment: step; }
+.steps li::before { content: counter(step); grid-row: span 2; width: 28px; height: 28px; border-radius: var(--pill); background: var(--brand-soft); color: var(--heading); font-weight: 700; font-size: 14px; display: grid; place-items: center; }
+.steps b { font-size: 14px; font-weight: 600; }
+.steps span { font-size: 13px; color: var(--muted); }
+@media (max-width: 760px) { .steps { grid-template-columns: minmax(0, 1fr); } }
+
+.main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 960px) { .main { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-sm); padding: 20px; display: grid; gap: 14px; min-width: 0; }
+.card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  font: 600 13px/1 var(--font-body); padding: 8px 14px; border-radius: var(--pill);
+  border: 2px solid var(--border-strong); background: transparent; color: var(--heading);
+  cursor: pointer; white-space: nowrap; transition: background-color 120ms ease, filter 120ms ease, transform 120ms ease;
+}
+.btn:hover { background: var(--surface-2); }
+.btn:active { transform: translateY(1px); }
+.btn:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, summary:focus-visible { outline: none; box-shadow: var(--focus); }
+.btn-primary { background: var(--brand); border-color: var(--brand); color: var(--on-brand); font-weight: 700; font-size: 15px; padding: 13px 22px; }
+.btn-primary:hover { background: var(--brand); filter: brightness(0.93); }
+.btn-primary[disabled] { opacity: 0.45; cursor: not-allowed; filter: none; transform: none; }
+.btn svg { width: 17px; height: 17px; flex: none; }
+.btn-link { border: 0; background: none; padding: 0; font: inherit; color: var(--link); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+
+textarea#src {
+  width: 100%; height: min(62vh, 560px); min-height: 260px; resize: vertical; display: block;
+  font: 12.5px/1.5 var(--font-mono); color: var(--fg); background: var(--code-bg);
+  border: 1px solid var(--border-strong); border-radius: var(--r-sm); padding: 12px; tab-size: 2;
+}
+textarea#src.drag { border-color: var(--link); box-shadow: var(--focus); }
+.badge { font-size: 11px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: var(--info-fg); background: var(--info-bg); padding: 4px 9px; border-radius: var(--pill); }
+
+.status { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 14px; align-items: center; padding: 16px; border-radius: var(--r-md); background: var(--surface-2); }
+.status .icon { width: 40px; height: 40px; border-radius: var(--pill); display: grid; place-items: center; grid-row: span 2; background: var(--border); color: var(--muted); }
+.status .icon svg { width: 22px; height: 22px; }
+.status h2 { font-size: 19px; }
+.status p { font-size: 14px; color: var(--muted); }
+.status.ok { background: var(--ok-bg); } .status.ok .icon { background: var(--ok-dot); color: #fff; } .status.ok h2 { color: var(--ok-fg); }
+.status.warn { background: var(--warn-bg); } .status.warn .icon { background: var(--warn-dot); color: #fff; } .status.warn h2 { color: var(--warn-fg); }
+
+.groups { list-style: none; margin: 0; padding: 0; display: grid; }
+.group { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 4px 14px; padding: 14px 2px; border-top: 1px solid var(--border); }
+.group .pill { justify-self: start; align-self: start; margin-top: 1px; }
+.group b { display: block; font-weight: 600; font-size: 14.5px; }
+.group .why { display: block; font-size: 13px; color: var(--muted); margin-top: 1px; }
+.group ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 3px; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.group ul li { overflow-wrap: anywhere; }
+@media (max-width: 480px) { .group { grid-template-columns: minmax(0, 1fr); } }
+.kept { font-size: 13px; color: var(--muted); border-top: 1px solid var(--border); padding-top: 12px; }
+
+.pill { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 600; line-height: 1; padding: 5px 11px 5px 9px; border-radius: var(--pill); white-space: nowrap; background: var(--surface-2); color: var(--muted); }
+.pill::before { content: ""; width: 8px; height: 8px; border-radius: var(--pill); background: var(--border-strong); flex: none; }
+.pill.ok { background: var(--ok-bg); color: var(--ok-fg); } .pill.ok::before { background: var(--ok-dot); }
+.pill.warn { background: var(--warn-bg); color: var(--warn-fg); } .pill.warn::before { background: var(--warn-dot); }
+.pill.bad { background: var(--bad-bg); color: var(--bad-fg); } .pill.bad::before { background: var(--bad-dot); }
+.pill.info { background: var(--info-bg); color: var(--info-fg); } .pill.info::before { background: var(--info-dot); }
+
+details.more { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow-sm); min-width: 0; }
+details.more > summary { list-style: none; cursor: pointer; padding: 16px 20px; display: flex; align-items: center; gap: 12px; border-radius: var(--r-lg); }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary::before { content: ""; width: 8px; height: 8px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); transition: transform 150ms ease; flex: none; }
+details.more[open] > summary::before { transform: rotate(45deg); }
+details.more > summary h2 { font-size: 16px; }
+details.more > summary .hint { margin-left: auto; text-align: right; }
+.more-body { padding: 0 20px 20px; display: grid; gap: 14px; }
+
+.settings { display: flex; flex-wrap: wrap; gap: 12px 20px; align-items: end; }
+.field { display: grid; gap: 6px; }
+.field label { font-size: 13px; font-weight: 600; }
+select, input[type="number"] { font: 400 14px/1.3 var(--font-body); color: var(--fg); background: var(--surface); border: 1px solid var(--border-strong); border-radius: var(--r-sm); padding: 9px 10px; }
+input[type="number"] { width: 90px; }
+
+.previews { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 820px) { .previews { grid-template-columns: minmax(0, 1fr); } }
+.pv { display: grid; gap: 10px; min-width: 0; }
+.pv-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.pv-head h3 { margin: 0; font-size: 13px; color: var(--muted); font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; }
+.pane { background: var(--desk); border-radius: var(--r-md); padding: 16px; max-height: min(760px, 78vh); overflow-y: auto; overflow-x: hidden; }
+.stage { position: relative; overflow: hidden; }
+.paper { position: absolute; top: 0; left: 0; transform-origin: 0 0; background: var(--paper); box-shadow: var(--shadow-paper); }
+.paper::before { content: ""; position: absolute; top: 0; bottom: 0; left: var(--m); right: var(--m); border-left: 1px dashed var(--margin-guide); border-right: 1px dashed var(--margin-guide); pointer-events: none; }
+.paper .host { position: relative; }
+.legend { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12.5px; color: var(--muted); }
+.legend i { display: inline-block; width: 18px; height: 0; vertical-align: middle; margin-right: 6px; }
+.legend .l-margin { border-top: 1px dashed var(--margin-guide); }
+.legend .l-over { border-top: 2px solid var(--bad-dot); }
+#measure { position: absolute; left: -100000px; top: 0; visibility: hidden; pointer-events: none; }
+
+.code { margin: 0; background: var(--code-bg); border: 1px solid var(--border); border-radius: var(--r-sm); padding: 14px; max-height: 460px; overflow: auto; font: 12.5px/1.55 var(--font-mono); color: var(--fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.code .t { color: var(--code-tag); } .code .a { color: var(--code-attr); } .code .v { color: var(--code-val); }
+
+.toast { position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); transform: translate(-50%, 12px); background: var(--heading); color: var(--surface); font-size: 14px; font-weight: 600; padding: 10px 18px; border-radius: var(--pill); box-shadow: var(--shadow-paper); opacity: 0; pointer-events: none; transition: opacity 200ms ease, transform 200ms ease; max-width: calc(100% - 32px); text-align: center; }
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.vh { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+@media (prefers-reduced-motion: reduce) { *, .toast { transition: none !important; } }
+</style>
+
+<div class="topline" aria-hidden="true"></div>
+<main class="wrap">
+  <header>
+    <p class="overline">MEG internal tools</p>
+    <h1>eGuide content cleaner</h1>
+    <p class="lead">Fixes section content that runs off the edge of the PDF, stops the PDF from generating, or won't save in the editor. It changes only what causes those problems, so the section still looks like the client's document.</p>
+  </header>
+
+  <ol class="steps" aria-label="How to use it">
+    <li><b>Copy the section's HTML</b><span>In the eGuide editor, click <strong>Source</strong>, select all and copy.</span></li>
+    <li><b>Paste it here</b><span>The fixes run as soon as you paste. You can also paste straight from Word.</span></li>
+    <li><b>Copy the result back</b><span>Paste it into the same Source view and save the section.</span></li>
+  </ol>
+
+  <section class="main">
+    <div class="card">
+      <div class="card-head">
+        <h2>Section HTML</h2>
+        <div class="toolbar">
+          <span class="badge" id="sample-badge" hidden>Example</span>
+          <button class="btn" type="button" id="btn-file">Open file</button>
+          <button class="btn" type="button" id="btn-clear">Clear</button>
+          <input type="file" id="file" class="vh" accept=".htm,.html,.txt,text/html" tabindex="-1">
+        </div>
+      </div>
+      <label for="src" class="vh">Section HTML</label>
+      <textarea id="src" spellcheck="false" placeholder="Paste the section HTML from the editor's Source view here."></textarea>
+      <p class="hint" id="src-hint">This is an example section with common problems. Paste your own section to replace it.</p>
+    </div>
+
+    <div class="card" aria-live="polite">
+      <div class="status" id="status">
+        <span class="icon" id="status-icon" aria-hidden="true"></span>
+        <h2 id="status-title">Paste a section to check it</h2>
+        <p id="status-sub">Nothing to show yet.</p>
+      </div>
+      <button class="btn btn-primary" type="button" id="btn-copy" disabled>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+        Copy cleaned HTML
+      </button>
+      <ul class="groups" id="groups"></ul>
+      <p class="kept" id="kept" hidden>Text, fonts, colours, borders and table styles are left as they are. Tables that already fit the page are not changed.</p>
+      <p class="hint" id="page-line"></p>
+    </div>
+  </section>
+
+  <details class="more" id="d-preview">
+    <summary><h2>Compare on an A4 page</h2><span class="hint" id="preview-sum"></span></summary>
+    <div class="more-body">
+      <div class="legend"><span><i class="l-margin"></i>Page margin</span><span><i class="l-over"></i>Runs past the margin</span></div>
+      <div class="previews">
+        <div class="pv" id="pv-before">
+          <div class="pv-head"><h3>Before</h3><span class="pill" data-role="pill">–</span></div>
+          <div class="pane"><div class="stage"><div class="paper"><div class="host"></div></div></div></div>
+        </div>
+        <div class="pv" id="pv-after">
+          <div class="pv-head"><h3>After</h3><span class="pill" data-role="pill">–</span></div>
+          <div class="pane"><div class="stage"><div class="paper"><div class="host"></div></div></div></div>
+        </div>
+      </div>
+      <p class="hint">Drawn in Arial 11 pt. Images from other sites don't show here, but their sizes are still checked.</p>
+    </div>
+  </details>
+
+  <details class="more" id="d-code">
+    <summary><h2>Cleaned HTML</h2><span class="hint" id="code-sum"></span></summary>
+    <div class="more-body"><pre class="code" id="out" tabindex="0" aria-label="Cleaned HTML"></pre></div>
+  </details>
+
+  <details class="more" id="d-settings">
+    <summary><h2>Page size used for the check</h2><span class="hint" id="settings-sum"></span></summary>
+    <div class="more-body">
+      <div class="settings">
+        <div class="field">
+          <label for="page-size">Page</label>
+          <select id="page-size">
+            <option value="a4-p">A4 portrait</option>
+            <option value="a4-l">A4 landscape</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="margin">Left and right margins (mm)</label>
+          <input type="number" id="margin" min="0" max="50" step="0.5" value="20">
+        </div>
+      </div>
+      <p class="hint">Section PDFs are A4. 20 mm is the PDF generator's default margin. Change it only if the PDF template uses different margins.</p>
+    </div>
+  </details>
+</main>
+<div id="measure" aria-hidden="true"><div class="m-host" id="m-before"></div><div class="m-host" id="m-after"></div></div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script type="text/plain" id="sample-src"><h1>Storage of medicines on wards</h1>
+<div class="table-responsive"><table inline="true" class="table-condensed"><colgroup><col style="width: 1134.75px;"></colgroup><tbody><tr style="background-color: transparent !important;"><td style="border: 1px solid windowtext; background-color: rgb(112, 48, 160); margin-left: 0px !important;"><p style="margin-left: 0cm; text-align: center;"><span style="color: white;"><strong>STORAGE REQUIREMENTS</strong></span></p></td></tr><tr style="background-color: transparent !important;"><td style="border-width: 1px; border-style: none solid solid; border-color: windowtext; margin-left: 0px !important;"><ul><li><span style="color: black;">Store medicines in a locked cupboard or trolley.</span></li><li><span style="color: black;">Keep refrigerated items between 2 °C and 8 °C and record the fridge temperature every day.</span></li><li><span style="color: black;">Full policy: https://intranet.example-hospital.ie/pharmacy/policies/medicines-storage-and-security-policy-2026.pdf</span></li></ul></td></tr></tbody></table></div>
+<p data-pagination-page="1" style="margin-left: 0cm;"><strong>Fridge checks</strong></p>
+<div class="table-responsive"><table inline="true" class="table-condensed"><colgroup><col style="width: 174.881px;"><col style="width: 412.744px;"><col style="width: 210.506px;"><col style="width: 304.594px;"></colgroup><tbody><tr style="background-color: transparent !important;"><td style="border: 1px solid windowtext; background-color: rgb(216, 189, 236); margin-left: 0px !important;"><p style="margin-left: 0cm; text-align: center;"><span style="color: black;"><strong>Check</strong></span></p></td><td style="border-width: 1px; border-style: solid solid solid none; border-color: windowtext; background-color: rgb(216, 189, 236); margin-left: 0px !important;"><p style="margin-left: 0cm; text-align: center;"><span style="color: black;"><strong>What to record</strong></span></p></td><td style="border-width: 1px; border-style: solid solid solid none; border-color: windowtext; background-color: rgb(216, 189, 236); margin-left: 0px !important;"><p style="margin-left: 0cm; text-align: center;"><span style="color: black;"><strong>Who</strong></span></p></td><td style="border-width: 1px; border-style: solid solid solid none; border-color: windowtext; background-color: rgb(216, 189, 236); margin-left: 0px !important;"><p style="margin-left: 0cm; text-align: center;"><span style="color: black;"><strong>How often</strong></span></p></td></tr><tr style="background-color: transparent !important;"><td style="border-width: 1px; border-style: none solid solid; border-color: windowtext; margin-left: 0px !important;"><p style="margin-left: 0cm;">Temperature</p></td><td style="border-width: 0px 1px 1px 0px; border-style: none solid solid none; border-color: windowtext; margin-left: 0px !important;"><p style="margin-left: 0cm;">Current, minimum and maximum reading</p></td><td style="border-width: 0px 1px 1px 0px; border-style: none solid solid none; border-color: windowtext; margin-left: 0px !important;"><p style="margin-left: 0cm;">Nurse in charge</p></td><td style="border-width: 0px 1px 1px 0px; border-style: none solid solid none; border-color: windowtext; margin-left: 0px !important;"><p style="margin-left: 0cm;">Daily</p></td></tr><tr style="background-color: transparent !important;"><td style="border-width: 1px; border-style: none solid solid; border-color: windowtext; margin-left: 0px !important;"><p style="margin-left: 0cm;">Stock rotation</p></td><td style="border-width: 0px 1px 1px 0px; border-style: none solid solid none; border-color: windowtext; margin-left: 0px !important;"><p style="margin-left: 0cm;">Expiry dates checked, oldest stock at the front</p></td><td style="border-width: 0px 1px 1px 0px; border-style: none solid solid none; border-color: windowtext; margin-left: 0px !important;"><p style="margin-left: 0cm;">Pharmacy technician</p></td><td style="border-width: 0px 1px 1px 0px; border-style: none solid solid none; border-color: windowtext; margin-left: 0px !important;"><p style="margin-left: 0cm;">Weekly</p></td></tr></tbody></table></div>
+<p class="MsoNormal">Report any reading outside the range to pharmacy straight away.<o:p></o:p></p>
+<p><img src="{{FLOW_SVG}}" width="1040" height="300" alt="Receive, check, store, record"></p>
+<p style="color: rgb(31, 56, 100); border-bottom: 1px solid currentcolor;">Last reviewed: November 2026</p></script>
+
+<script>
+(() => {
+  'use strict';
+  const $ = (s, r = document) => r.querySelector(s);
+  const MM = 96 / 25.4;
+  const PAGES = { 'a4-p': { name: 'A4 portrait', w: 210, h: 297 }, 'a4-l': { name: 'A4 landscape', w: 297, h: 210 } };
+  const PREF_KEY = 'eguide-cleaner-prefs-v2';
+  const state = { page: 'a4-p', margin: 20, isSample: false, fileName: '', output: '' };
+  try {
+    const saved = JSON.parse(localStorage.getItem(PREF_KEY) || 'null');
+    if (saved && PAGES[saved.page]) state.page = saved.page;
+    if (saved && Number.isFinite(saved.margin)) state.margin = saved.margin;
+  } catch (e) { /* storage unavailable */ }
+  const savePrefs = () => { try { localStorage.setItem(PREF_KEY, JSON.stringify({ page: state.page, margin: state.margin })); } catch (e) { /* ignore */ } };
+  function geometry() {
+    const p = PAGES[state.page];
+    const margin = Math.max(0, Math.min(50, Number(state.margin) || 0));
+    const contentMm = p.w - 2 * margin;
+    return { page: p, marginMm: margin, contentMm, pageW: p.w * MM, pageH: p.h * MM, marginPx: margin * MM, contentPx: contentMm * MM };
+  }
+
+  /* ---------- CSS helpers ---------- */
+  const UNIT = { px: 1, pt: 96 / 72, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, em: 16, rem: 16 };
+  function pxOf(v) {
+    if (v == null) return null;
+    const m = String(v).replace(/!\s*important/i, '').trim().match(/^(-?\d*\.?\d+)\s*(px|pt|pc|in|cm|mm|em|rem)?$/i);
+    return m ? parseFloat(m[1]) * UNIT[(m[2] || 'px').toLowerCase()] : null;
+  }
+  function parseStyle(s) {
+    const out = []; let buf = '', q = null, depth = 0;
+    const push = (d) => {
+      const i = d.indexOf(':'); if (i < 1) return;
+      const p = d.slice(0, i).trim().toLowerCase(); const v = d.slice(i + 1).replace(/\s+/g, ' ').trim();
+      if (p && v) out.push([p, v]);
+    };
+    for (const ch of s || '') {
+      if (q) { buf += ch; if (ch === q) q = null; continue; }
+      if (ch === '"' || ch === "'") { q = ch; buf += ch; continue; }
+      if (ch === '(') depth++;
+      if (ch === ')') depth = Math.max(0, depth - 1);
+      if (ch === ';' && depth === 0) { push(buf); buf = ''; continue; }
+      buf += ch;
+    }
+    push(buf);
+    return out;
+  }
+  const getStyle = (el) => parseStyle(el.getAttribute('style'));
+  function writeStyle(el, d) { if (!d.length) el.removeAttribute('style'); else el.setAttribute('style', d.map(([p, v]) => p + ': ' + v + ';').join(' ')); }
+  function decl(d, p) { for (let i = d.length - 1; i >= 0; i--) if (d[i][0] === p) return d[i][1]; return null; }
+  function unwrap(el) { const p = el.parentNode; if (!p) return; while (el.firstChild) p.insertBefore(el.firstChild, el); el.remove(); }
+  const add = (S, k, n = 1) => { if (n) S[k] = (S[k] || 0) + n; };
+  function expandMargin(v) {
+    const parts = v.split(/\s+/).filter(Boolean);
+    if (!parts.length || parts.length > 4) return null;
+    const [t, r = t, b = t, l = r] = parts;
+    return { 'margin-top': t, 'margin-right': r, 'margin-bottom': b, 'margin-left': l };
+  }
+
+  /* ---------- Safety ---------- */
+  function safety(doc) {
+    let n = 0;
+    doc.querySelectorAll('script, base, meta, link').forEach((el) => { if (el.localName === 'script') n++; el.remove(); });
+    for (const el of doc.querySelectorAll('*')) {
+      for (const a of [...el.attributes]) {
+        const name = a.name.toLowerCase();
+        if (name.startsWith('on')) { el.removeAttribute(a.name); n++; }
+        else if (/^(href|src|action|formaction|xlink:href)$/.test(name) && /^\s*(javascript|vbscript):/i.test(a.value)) { el.removeAttribute(a.name); n++; }
+      }
+    }
+    return n;
+  }
+
+  /* ---------- Word lists (raw Word HTML only) ---------- */
+  const LIST_RE = /mso-list\s*:\s*(l\d+)\s+level(\d+)/i;
+  const isIgnoreSpan = (s) => /mso-list\s*:\s*ignore/i.test(s.getAttribute('style') || '');
+  function textBefore(p, node) { const r = p.ownerDocument.createRange(); r.setStart(p, 0); r.setEndBefore(node); return r.toString().replace(/ /g, ' '); }
+  function findSpacer(p) {
+    const sp = [...p.querySelectorAll('span')].find((s) => /font\s*:\s*7(\.0+)?pt/i.test(s.getAttribute('style') || ''));
+    if (!sp) return null;
+    const marker = sp.parentElement && sp.parentElement !== p && sp.parentElement.localName === 'span' ? sp.parentElement : sp;
+    return textBefore(p, marker).trim() ? null : marker;
+  }
+  function listInfo(p) {
+    const st = p.getAttribute('style') || '';
+    if (/mso-list\s*:\s*(none|ignore)/i.test(st)) return null;
+    const m = st.match(LIST_RE);
+    if (m) return { id: m[1].toLowerCase(), level: +m[2] };
+    if (/MsoListParagraph/i.test(p.getAttribute('class') || '') && findSpacer(p)) {
+      const ml = pxOf(decl(parseStyle(st), 'margin-left'));
+      return { id: 'filtered', level: ml ? Math.max(1, Math.round(ml / 48)) : 1 };
+    }
+    return null;
+  }
+  function removeMarker(el, stop) {
+    let parent = el.parentElement; el.remove();
+    while (parent && parent !== stop && parent.localName === 'span' && !parent.textContent.replace(/[\s ]/g, '') && !parent.querySelector('img')) { const up = parent.parentElement; parent.remove(); parent = up; }
+  }
+  function takeMarker(p) {
+    const ig = [...p.querySelectorAll('span')].find(isIgnoreSpan);
+    if (ig) { const t = ig.textContent; removeMarker(ig, p); return t; }
+    const sp = findSpacer(p);
+    if (sp) { const t = sp.textContent; removeMarker(sp, p); return t; }
+    return '';
+  }
+  function stripLeading(p) {
+    const tw = p.ownerDocument.createTreeWalker(p, NodeFilter.SHOW_TEXT); const dead = [];
+    while (tw.nextNode()) { const t = tw.currentNode; if (!t.data.replace(/[\s ]/g, '')) { dead.push(t); continue; } t.data = t.data.replace(/^[\s ]+/, ''); break; }
+    dead.forEach((t) => t.remove());
+  }
+  const ROMAN = { i: 1, ii: 2, iii: 3, iv: 4, v: 5, vi: 6, vii: 7, viii: 8, ix: 9, x: 10, xi: 11, xii: 12, xiii: 13, xiv: 14, xv: 15 };
+  function markerType(raw) {
+    const t = (raw || '').replace(/ /g, ' ').trim(); let m;
+    if (/^\(?\d+(\.\d+)+\.?\)?$/.test(t)) return { kind: 'multi', text: t };
+    if ((m = t.match(/^\(?(\d+)[.)]?$/))) return { kind: 'ol', type: '1', n: +m[1] };
+    if ((m = t.match(/^\(?([ivx]+)[.)]$/)) && ROMAN[m[1]]) return { kind: 'ol', type: 'i', n: ROMAN[m[1]] };
+    if ((m = t.match(/^\(?([IVX]+)[.)]$/)) && ROMAN[m[1].toLowerCase()]) return { kind: 'ol', type: 'I', n: ROMAN[m[1].toLowerCase()] };
+    if ((m = t.match(/^\(?([a-z])[.)]$/))) return { kind: 'ol', type: 'a', n: m[1].charCodeAt(0) - 96 };
+    if ((m = t.match(/^\(?([A-Z])[.)]$/))) return { kind: 'ol', type: 'A', n: m[1].charCodeAt(0) - 64 };
+    return { kind: 'ul' };
+  }
+  function nextEl(el) {
+    let n = el.nextSibling;
+    while (n && (n.nodeType === 8 || (n.nodeType === 3 && !n.data.replace(/ /g, 'x').trim()))) n = n.nextSibling;
+    return n && n.nodeType === 1 ? n : null;
+  }
+  function convertLists(doc, body, S) {
+    const done = new Set();
+    for (const p of [...body.querySelectorAll('p')]) {
+      if (done.has(p) || !p.isConnected) continue;
+      const info = listInfo(p); if (!info) continue;
+      const run = [{ p, info }]; done.add(p);
+      let n = nextEl(p);
+      while (n && n.localName === 'p') { const inf = listInfo(n); if (!inf) break; run.push({ p: n, info: inf }); done.add(n); n = nextEl(n); }
+      const anchor = doc.createTextNode(''); p.before(anchor);
+      const frag = doc.createDocumentFragment(); let stack = [];
+      for (const { p: item, info: inf } of run) {
+        const mt = markerType(takeMarker(item)); stripLeading(item);
+        if (mt.kind === 'multi') {
+          stack = [];
+          item.insertBefore(doc.createTextNode(mt.text + ' '), item.firstChild);
+          writeStyle(item, getStyle(item).filter(([k]) => k !== 'text-indent' && !k.startsWith('mso-')));
+          frag.appendChild(item); continue;
+        }
+        const level = Math.max(1, Math.min(9, inf.level)); const tag = mt.kind === 'ol' ? 'ol' : 'ul';
+        while (stack.length && stack[stack.length - 1].level > level) stack.pop();
+        let top = stack[stack.length - 1];
+        if (top && top.level === level && (top.tag !== tag || (level === 1 && top.id !== inf.id))) { stack.pop(); top = stack[stack.length - 1]; }
+        if (!top || top.level < level) {
+          const list = doc.createElement(tag);
+          if (tag === 'ol') { if (mt.type !== '1') list.setAttribute('type', mt.type); if (mt.n && mt.n !== 1) list.setAttribute('start', String(mt.n)); }
+          if (top) (top.list.lastElementChild || top.list).appendChild(list); else frag.appendChild(list);
+          top = { level, list, tag, id: inf.id }; stack.push(top); add(S, 'lists');
+        }
+        const li = doc.createElement('li');
+        while (item.firstChild) li.appendChild(item.firstChild);
+        top.list.appendChild(li); item.remove(); add(S, 'listItems');
+      }
+      anchor.replaceWith(frag);
+    }
+  }
+
+  /* ---------- Hidden Word formatting ---------- */
+  const WORD_CSS = /mso-|Mso[A-Z]|WordSection|@list\s+l\d/;
+  const WORD_PROP = /^(mso-|tab-stops$|layout-grid-mode$|text-autospace$|punctuation-wrap$|text-justify$|page$|text-underline$)/;
+  function wordMarkup(doc, body, S) {
+    const cw = doc.createTreeWalker(body, NodeFilter.SHOW_COMMENT); const cs = [];
+    while (cw.nextNode()) cs.push(cw.currentNode);
+    cs.forEach((c) => c.remove()); add(S, 'word', cs.length);
+    [...body.querySelectorAll('span')].filter(isIgnoreSpan).forEach((sp) => { const t = sp.textContent.replace(/ /g, ' ').trim(); sp.replaceWith(doc.createTextNode(t ? t + ' ' : '')); add(S, 'word'); });
+    for (const el of [...body.getElementsByTagName('*')]) {
+      if (!el.isConnected) continue;
+      const tn = el.localName;
+      if (tn === 'xml') { el.remove(); add(S, 'word'); continue; }
+      const i = tn.indexOf(':'); if (i < 0) continue;
+      const pre = tn.slice(0, i);
+      if (pre === 'o' || pre === 'v') el.remove(); else unwrap(el);
+      add(S, 'word');
+    }
+    const sections = [];
+    for (const el of body.querySelectorAll('*')) {
+      for (const a of [...el.attributes]) {
+        const n = a.name.toLowerCase();
+        if (n === 'lang' || n.includes(':') || n.startsWith('xmlns')) { el.removeAttribute(a.name); add(S, 'word'); }
+      }
+      if (el.hasAttribute('class')) {
+        const toks = el.getAttribute('class').split(/\s+/).filter(Boolean);
+        if (el.localName === 'div' && toks.some((t) => /^WordSection/i.test(t))) sections.push(el);
+        const keep = toks.filter((t) => !/^(Mso|WordSection|xl\d+$)/i.test(t));
+        add(S, 'word', toks.length - keep.length);
+        if (keep.length) el.setAttribute('class', keep.join(' ')); else el.removeAttribute('class');
+      }
+      if (el.hasAttribute('style')) {
+        const d = getStyle(el); const nd = d.filter(([p]) => !WORD_PROP.test(p));
+        if (nd.length !== d.length) { add(S, 'word', d.length - nd.length); writeStyle(el, nd); }
+      }
+    }
+    body.querySelectorAll('a[name]:not([href])').forEach((a) => { if (/^(_|OLE_LINK)/.test(a.getAttribute('name'))) { unwrap(a); add(S, 'word'); } });
+    body.querySelectorAll('font').forEach((f) => {
+      const color = f.getAttribute('color');
+      if (color) { const sp = doc.createElement('span'); sp.setAttribute('style', 'color: ' + color.replace(/[;"'<>]/g, '') + ';'); while (f.firstChild) sp.appendChild(f.firstChild); f.replaceWith(sp); }
+      else unwrap(f);
+      add(S, 'word');
+    });
+    sections.forEach((d) => { if (d.isConnected && !d.attributes.length) { unwrap(d); add(S, 'word'); } });
+  }
+
+  /* ---------- CSS the old PDF generator rejects ---------- */
+  function nearestColor(el) {
+    for (let p = el; p && p.nodeType === 1; p = p.parentElement) {
+      const c = decl(getStyle(p), 'color');
+      if (c && !/currentcolor|inherit|initial|unset/i.test(c)) return c.replace(/!\s*important/i, '').trim();
+    }
+    return 'black';
+  }
+  function pdfCss(doc, body, S) {
+    for (const el of body.querySelectorAll('[style]')) {
+      const d = getStyle(el); let changed = false; const out = [];
+      for (let [p, v] of d) {
+        if (/!\s*important/i.test(v)) { v = v.replace(/\s*!\s*important/gi, '').trim(); add(S, 'important'); changed = true; }
+        if ((p === 'background-color' || p === 'background') && /^transparent$/i.test(v)) { add(S, 'transparent'); changed = true; continue; }
+        if (/windowtext/i.test(v)) { v = v.replace(/windowtext/gi, 'black'); add(S, 'windowtext'); changed = true; }
+        if (/currentcolor/i.test(v)) {
+          if (p === 'color') { add(S, 'currentcolor'); changed = true; continue; }
+          v = v.replace(/currentcolor/gi, nearestColor(el)); add(S, 'currentcolor'); changed = true;
+        }
+        if (v) out.push([p, v]);
+      }
+      if (changed) writeStyle(el, out);
+    }
+  }
+
+  /* ---------- Attributes the editor refuses ---------- */
+  function editorAttrs(body, S) {
+    for (const el of body.querySelectorAll('*')) for (const a of [...el.attributes]) if (/^data-pagination/i.test(a.name)) { el.removeAttribute(a.name); add(S, 'pagination'); }
+  }
+
+  /* ---------- Fit to the page ---------- */
+  const cssWidth = (el) => pxOf(decl(getStyle(el), 'width')) ?? pxOf(el.getAttribute('width'));
+  function toPct(el, w, total) {
+    el.removeAttribute('width');
+    const d = getStyle(el).filter(([p]) => p !== 'width' && p !== 'min-width');
+    d.push(['width', (Math.round((w / total) * 1000) / 10) + '%']); writeStyle(el, d);
+  }
+  // Room a picture really has: the page text width, narrowed by the table cells, image boxes,
+  // lists and indents around it. Percentages are applied from the outside in.
+  function availableWidth(img, contentPx) {
+    const chain = [];
+    for (let p = img.parentElement; p && p.localName !== 'body'; p = p.parentElement) chain.unshift(p);
+    let w = contentPx;
+    for (const p of chain) {
+      const tn = p.localName; const sw = decl(getStyle(p), 'width');
+      const pct = sw && /%\s*$/.test(sw) ? parseFloat(sw) / 100 : null;
+      const px = pxOf(sw) ?? (tn === 'td' || tn === 'th' ? pxOf(p.getAttribute('width')) : null);
+      if (tn === 'td' || tn === 'th') { if (pct) w *= pct; else if (px) w = Math.min(w, px); w -= 16; }
+      else if (tn === 'figure') { if (pct) w *= pct; else if (px) w = Math.min(w, px); }
+      else if (tn === 'ul' || tn === 'ol' || tn === 'blockquote') w -= 40;
+      else { const ml = pxOf(decl(getStyle(p), 'margin-left')); if (ml && ml > 0) w -= ml; }
+    }
+    return Math.max(40, Math.floor(w));
+  }
+  // Shrink a picture's own width and height (attributes and inline px sizes) to the room it has.
+  // Attributes are kept rather than swapped for CSS, because the eGuide editor drops picture styles
+  // and the PDF generator sizes pictures from these attributes.
+  function fitImage(img, contentPx, S, idx) {
+    // New editor (CKEditor 5) pictures sit in <figure class="image"> and their width/height attributes
+    // are the uploaded file's size. The new PDF prints them at that size whatever the resize says
+    //, so changing the HTML can't help: flag the file size instead.
+    const fig = img.parentElement && img.parentElement.localName === 'figure' && /\bimage\b/.test(img.parentElement.className) ? img.parentElement : null;
+    if (fig) { const fw = pxOf(img.getAttribute('width')); if (fw && fw > contentPx + 1) S.bigFiles.push({ n: idx + 1, w: Math.round(fw) }); return; }
+    const d = getStyle(img);
+    const sw = pxOf(decl(d, 'width')), sh = pxOf(decl(d, 'height'));
+    const aw = pxOf(img.getAttribute('width')), ah = pxOf(img.getAttribute('height'));
+    const w = sw ?? aw; if (!w) return;
+    const avail = availableWidth(img, contentPx);
+    if (w <= avail + 1) return;
+    if (aw && aw > avail) { img.setAttribute('width', String(avail)); if (ah) img.setAttribute('height', String(Math.round(ah * avail / aw))); }
+    if (sw != null && sw > avail) writeStyle(img, d.map(([p, v]) => (p === 'width' ? [p, avail + 'px'] : p === 'height' && sh != null ? [p, Math.round(sh * avail / sw) + 'px'] : [p, v])));
+    S.imageList.push({ n: idx + 1, w: Math.round(w), to: avail });
+  }
+  function fit(doc, body, contentPx, S) {
+    const tol = 1; S.tableList = []; S.imageList = []; S.bigFiles = [];
+    const tables = [...body.querySelectorAll('table')];
+    tables.forEach((t, idx) => {
+      const own = t.querySelectorAll(':scope > col, :scope > colgroup > col');
+      let colW = 0; own.forEach((c) => { colW += cssWidth(c) || 0; });
+      let rowW = 0; if (t.rows[0]) for (const c of t.rows[0].cells) rowW += cssWidth(c) || 0;
+      const w = cssWidth(t) || 0;
+      const fig = t.parentElement && t.parentElement.localName === 'figure' ? t.parentElement : null;
+      const figW = fig ? cssWidth(fig) || 0 : 0;
+      const tw = Math.max(w, colW, rowW, figW);
+      if (tw <= contentPx + tol) return;
+      t.removeAttribute('width');
+      const d = getStyle(t).filter(([p, v]) => !['width', 'min-width'].includes(p) && !(p === 'table-layout' && /fixed/i.test(v)));
+      d.push(['width', '100%']); writeStyle(t, d);
+      if (fig && figW) { const fd = getStyle(fig).filter(([p]) => p !== 'width' && p !== 'min-width'); fd.push(['width', '100%']); writeStyle(fig, fd); }
+      const pcts = [];
+      own.forEach((c) => { const cw = cssWidth(c); if (cw != null) { toPct(c, cw, colW || tw); pcts.push(Math.round((cw / (colW || tw)) * 100)); } });
+      t.rows.length && [...t.rows].forEach((row, ri) => { for (const c of row.cells) { const cw = cssWidth(c); if (cw != null) { toPct(c, cw, rowW || tw); if (ri === 0 && !own.length) pcts.push(Math.round((cw / (rowW || tw)) * 100)); } } });
+      S.tableList.push({ n: idx + 1, w: Math.round(tw), pcts });
+    });
+    [...body.querySelectorAll('img')].forEach((img, idx) => fitImage(img, contentPx, S, idx));
+    const SKIP = new Set(['table', 'img', 'td', 'th', 'col', 'colgroup', 'tr', 'tbody', 'thead', 'tfoot', 'figure']);
+    for (const el of body.querySelectorAll('*')) {
+      let d = getStyle(el); let changed = false; const tn = el.localName;
+      if (!SKIP.has(tn)) {
+        for (const p of ['width', 'min-width']) { const v = pxOf(decl(d, p)); if (v != null && v > contentPx + tol) { d = d.filter(([k]) => k !== p); changed = true; add(S, 'widths'); } }
+        const aw = pxOf(el.getAttribute('width'));
+        if (aw != null && aw > contentPx + tol) {
+          el.removeAttribute('width');
+          if (/^(iframe|video|embed|object|canvas)$/.test(tn)) { d = d.filter(([k]) => k !== 'width'); d.push(['width', '100%']); }
+          changed = true; add(S, 'widths');
+        }
+        if (changed && !decl(d, 'max-width')) d.push(['max-width', '100%']);
+      }
+      const m = decl(d, 'margin');
+      if (m) { const ex = expandMargin(m); if (ex && ((pxOf(ex['margin-left']) || 0) < 0 || (pxOf(ex['margin-right']) || 0) < 0)) { d = d.filter(([k]) => k !== 'margin'); for (const [k, v] of Object.entries(ex)) d.push([k, (pxOf(v) || 0) < 0 && /left|right/.test(k) ? '0' : v]); changed = true; add(S, 'negMargins'); } }
+      for (const p of ['margin-left', 'margin-right']) { const v = pxOf(decl(d, p)); if (v != null && v < 0) { d = d.filter(([k]) => k !== p); changed = true; add(S, 'negMargins'); } }
+      if (/^(absolute|fixed)$/i.test(decl(d, 'position') || '')) { d = d.filter(([k]) => !['position', 'top', 'left', 'right', 'bottom', 'z-index', 'margin-left', 'margin-top', 'height'].includes(k)); changed = true; add(S, 'positioned'); }
+      if (/nowrap/i.test(decl(d, 'white-space') || '')) { d = d.filter(([k]) => k !== 'white-space'); changed = true; add(S, 'nowrap'); }
+      if (el.hasAttribute('nowrap')) { el.removeAttribute('nowrap'); add(S, 'nowrap'); }
+      if (changed) writeStyle(el, d);
+    }
+  }
+  function wrapLong(doc, body, contentPx, S) {
+    const tw = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT); const blocks = new Set();
+    const longest = Math.floor(contentPx / 9);
+    while (tw.nextNode()) {
+      const t = tw.currentNode; const el = t.parentElement;
+      if (!el || el.closest('pre, code, textarea, style')) continue;
+      const inCell = !!el.closest('td, th');
+      const re = new RegExp('[^\\s\\u00a0]{' + (inCell ? 30 : longest) + ',}');
+      if (!re.test(t.data)) continue;
+      blocks.add(el.closest('p, li, td, th, dd, dt, h1, h2, h3, h4, h5, h6, blockquote, caption, figcaption, div') || el);
+    }
+    for (const b of blocks) { const d = getStyle(b); if (!decl(d, 'overflow-wrap')) { d.push(['overflow-wrap', 'anywhere'], ['word-break', 'break-word']); writeStyle(b, d); add(S, 'longWords'); } }
+  }
+  const LOCAL_SRC = /^(file:|cid:|blob:|[a-z]:[\\/]|\\\\)|msohtmlclip|clip_image\d|_files[\\/]/i;
+  function findLocalImages(body, S) {
+    S.localNames = [];
+    for (const img of body.querySelectorAll('img')) {
+      const src = (img.getAttribute('src') || '').trim();
+      if (!src || LOCAL_SRC.test(src)) { add(S, 'localImages'); S.localNames.push(src ? src.split(/[\\/]/).pop() : '(no picture source)'); }
+    }
+  }
+  function tidy(doc, body, S) {
+    for (const s of [...body.querySelectorAll('span')].reverse()) if (!s.attributes.length) unwrap(s);
+    for (const el of body.querySelectorAll('[style], [class]')) {
+      if (el.hasAttribute('style') && !el.getAttribute('style').trim()) el.removeAttribute('style');
+      if (el.hasAttribute('class') && !el.getAttribute('class').trim()) el.removeAttribute('class');
+    }
+  }
+
+  function clean(src, contentPx) {
+    const S = {};
+    const doc = new DOMParser().parseFromString(src, 'text/html');
+    add(S, 'scripts', safety(doc));
+    const keptCss = [];
+    doc.querySelectorAll('style').forEach((st) => { if (WORD_CSS.test(st.textContent)) add(S, 'word'); else keptCss.push(st.textContent); st.remove(); });
+    const body = doc.body;
+    const hadWord = WORD_CSS.test(src) || /urn:schemas-microsoft-com|<o:p|class="?Mso/i.test(src);
+    if (hadWord) convertLists(doc, body, S);
+    wordMarkup(doc, body, S);
+    editorAttrs(body, S);
+    pdfCss(doc, body, S);
+    fit(doc, body, contentPx, S);
+    wrapLong(doc, body, contentPx, S);
+    findLocalImages(body, S);
+    tidy(doc, body, S);
+    const bodyHTML = body.innerHTML.trim();
+    const html = (keptCss.length ? keptCss.map((c) => '<style>' + c.trim() + '</style>').join('\n') + '\n' : '') + bodyHTML;
+    return { S, bodyHTML, keptCss, html };
+  }
+  function beforeParts(src) {
+    const doc = new DOMParser().parseFromString(src, 'text/html');
+    safety(doc);
+    const css = []; doc.querySelectorAll('style').forEach((st) => { css.push(st.textContent); st.remove(); });
+    return { bodyHTML: doc.body.innerHTML, css };
+  }
+
+  /* ---------- Rendering and measuring on paper ---------- */
+  const BASE_CSS = ':host{all:initial;display:block}' +
+    '.eg-root{display:block;width:100%;font-family:Arial,Helvetica,sans-serif;font-size:11pt;line-height:1.35;color:#000;text-align:left}' +
+    '.eg-root table{border-collapse:collapse}.eg-root th,.eg-root td{border:1px solid #c2c2c2}' +
+    '.eg-root [data-eg-over]{outline:2px solid #E54A6C!important;outline-offset:-1px;background-color:rgba(229,74,108,0.07)!important}' +
+    '.eg-root a{cursor:default}';
+  function fillShadow(shadow, bodyHTML, cssList) {
+    shadow.replaceChildren();
+    const base = document.createElement('style'); base.textContent = BASE_CSS; shadow.append(base);
+    for (const css of cssList) { const s = document.createElement('style'); s.textContent = css; shadow.append(s); }
+    const root = document.createElement('div'); root.className = 'eg-root'; root.innerHTML = bodyHTML; shadow.append(root);
+    root.querySelectorAll('img').forEach((img) => { if (!img.complete) { img.addEventListener('load', scheduleMeasure, { once: true }); img.addEventListener('error', scheduleMeasure, { once: true }); } });
+    return root;
+  }
+  function measureRoot(root, s) {
+    if (!root) return { overR: 0, overL: 0, count: 0 };
+    root.querySelectorAll('[data-eg-over]').forEach((e) => e.removeAttribute('data-eg-over'));
+    const rr = root.getBoundingClientRect(); let overR = 0, overL = 0; const hits = [];
+    const all = [...root.querySelectorAll('*')].filter((el) => !/^(style|br|wbr|template)$/.test(el.localName));
+    for (const el of all) {
+      const r = el.getBoundingClientRect(); if (!r.width && !r.height) continue;
+      const dr = (r.right - rr.right) / s, dl = (rr.left - r.left) / s; let hit = false;
+      if (dr > 1) { overR = Math.max(overR, dr); hit = true; }
+      if (dl > 1) { overL = Math.max(overL, dl); hit = true; }
+      if (hit) hits.push(el);
+    }
+    const hitSet = new Set(hits);
+    for (const el of all) {
+      if (hitSet.has(el) || !el.clientWidth) continue;
+      const extra = el.scrollWidth - el.clientWidth;
+      if (extra > 1 && !hits.some((h) => el.contains(h))) { const r = el.getBoundingClientRect(); const reach = (r.right - rr.right) / s + extra; if (reach > 1) { overR = Math.max(overR, reach); hits.push(el); hitSet.add(el); } }
+    }
+    const top = hits.filter((el) => { for (let p = el.parentElement; p && p !== root; p = p.parentElement) if (hitSet.has(p)) return false; return true; });
+    top.forEach((el) => el.setAttribute('data-eg-over', ''));
+    return { overR, overL, count: top.length };
+  }
+  // Off-screen measurement: always available, even with the preview closed.
+  const mBefore = $('#m-before').attachShadow({ mode: 'open' });
+  const mAfter = $('#m-after').attachShadow({ mode: 'open' });
+  // Visible preview panes
+  function makePane(id) {
+    const wrap = $('#' + id); const host = $('.host', wrap); const shadow = host.attachShadow({ mode: 'open' });
+    shadow.addEventListener('click', (e) => { if (e.target.closest && e.target.closest('a')) e.preventDefault(); });
+    return { pane: $('.pane', wrap), stage: $('.stage', wrap), paper: $('.paper', wrap), host, shadow, root: null, scale: 0, pill: $('[data-role="pill"]', wrap) };
+  }
+  const pvBefore = makePane('pv-before'), pvAfter = makePane('pv-after');
+  function renderPane(pv, bodyHTML, css, g) {
+    pv.paper.style.width = g.pageW + 'px'; pv.paper.style.minHeight = g.pageH + 'px'; pv.paper.style.padding = g.marginPx + 'px';
+    pv.paper.style.setProperty('--m', g.marginPx + 'px'); pv.host.style.width = g.contentPx + 'px';
+    pv.root = fillShadow(pv.shadow, bodyHTML, css); pv.scale = 0;
+  }
+  function applyScale(pv, s, offL, totalW) {
+    pv.scale = s;
+    pv.paper.style.transform = 'translateX(' + (offL * s) + 'px) scale(' + s + ')';
+    pv.stage.style.width = Math.ceil(totalW * s) + 'px';
+    pv.stage.style.height = Math.ceil(pv.paper.offsetHeight * s) + 'px';
+  }
+  function layoutPane(pv, g) {
+    if (!pv.root) return null;
+    const paneW = Math.max(120, pv.pane.clientWidth - 32);
+    if (!pv.scale) applyScale(pv, Math.min(1, paneW / g.pageW), 0, g.pageW);
+    const m = measureRoot(pv.root, pv.scale);
+    const extraR = Math.max(0, m.overR - g.marginPx), extraL = Math.max(0, m.overL - g.marginPx);
+    const totalW = g.pageW + extraR + extraL + (extraR || extraL ? 12 : 0);
+    applyScale(pv, Math.min(1, paneW / totalW), extraL + (extraL ? 6 : 0), totalW);
+    return m;
+  }
+
+  /* ---------- UI ---------- */
+  const srcEl = $('#src'), outEl = $('#out');
+  const previewEl = $('#d-preview');
+  let geo = geometry();
+  let last = null; // { res, before, mB, mA }
+
+  const fmt = (n) => Math.round(n).toLocaleString('en-IE');
+  const plural = (n, a, b) => fmt(n) + ' ' + (n === 1 ? a : (b || a + 's'));
+  const mm = (px) => Math.max(1, Math.round(px / MM)) + ' mm';
+  function setPill(el, cls, text) { el.className = 'pill' + (cls ? ' ' + cls : ''); el.textContent = text; }
+  const ICON_OK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+  const ICON_WARN = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 8v5"/><path d="M12 17h.01"/></svg>';
+  const ICON_IDLE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"/><rect x="9" y="3" width="6" height="4" rx="1"/></svg>';
+
+  function buildGroups(S, mA, g) {
+    const groups = [];
+    const textW = fmt(g.contentPx) + ' px (' + mm(g.contentPx) + ')';
+    // 1. Runs off the PDF page
+    const cut = [];
+    for (const t of S.tableList || []) cut.push('Table ' + t.n + ' was ' + fmt(t.w) + ' px wide. It now fills the page width' + (t.pcts.length > 1 ? ', with columns kept at ' + t.pcts.map((p) => p + '%').join(' / ') + '.' : '.'));
+    for (const i of S.imageList || []) cut.push('Picture ' + i.n + ' was ' + fmt(i.w) + ' px wide, more than the room it has. It is now ' + fmt(i.to) + ' px, same shape.');
+    if (S.widths) cut.push(plural(S.widths, 'other fixed width') + ' wider than the page removed.');
+    if (S.negMargins) cut.push(plural(S.negMargins, 'negative margin') + ' that pushed content past the edge removed.');
+    if (S.nowrap) cut.push(plural(S.nowrap, '"no wrap" setting') + ' removed so text can wrap.');
+    if (S.longWords) cut.push('Long links can now wrap in ' + plural(S.longWords, 'place') + '.');
+    if (S.positioned) cut.push(plural(S.positioned, 'floating text box', 'floating text boxes') + ' put back in line with the text.');
+    if (cut.length) groups.push({ cls: 'ok', label: 'Fixed', title: 'Cut off on the right of the PDF', why: 'The A4 page has room for ' + textW + '. Content set wider than that can be cropped.', lines: cut });
+    // 2. PDF won't generate
+    const css = [];
+    if (S.important) css.push(plural(S.important, '"!important" flag') + ' removed.');
+    if (S.windowtext) css.push('"windowtext" colour changed to black in ' + plural(S.windowtext, 'place') + '.');
+    if (S.currentcolor) css.push('"currentcolor" replaced with the actual colour in ' + plural(S.currentcolor, 'place') + '.');
+    if (S.transparent) css.push(plural(S.transparent, '"transparent" background') + ' removed. They had no visible effect.');
+    if (css.length) groups.push({ cls: 'ok', label: 'Fixed', title: 'PDF fails with "Invalid color value"', why: 'The PDF generator stops on these Word colour codes.', lines: css });
+    // 3. Editor won't save
+    if (S.pagination) groups.push({ cls: 'ok', label: 'Fixed', title: 'Editor says an attribute is not allowed', why: 'The eGuide editor refuses to save content with these.', lines: [plural(S.pagination, '"data-pagination-page" attribute') + ' removed.'] });
+    // 4. Hidden Word formatting
+    if (S.word || S.listItems) {
+      const lines = [];
+      if (S.word) lines.push(plural(S.word, 'hidden Word code') + ' removed (mso styles, Mso classes, Office tags, language tags and comments).');
+      if (S.listItems) lines.push(plural(S.lists, 'Word list') + ' with ' + plural(S.listItems, 'item') + ' rebuilt as real bullet or numbered lists.');
+      groups.push({ cls: 'ok', label: 'Fixed', title: 'Hidden Word formatting', why: 'Word leaves these behind. They do nothing in the eGuide but can confuse the PDF and the app.', lines });
+    }
+    if (S.scripts) groups.push({ cls: 'ok', label: 'Fixed', title: 'Code inside the content', why: 'Scripts and event handlers don’t belong in eGuide content.', lines: [plural(S.scripts, 'script or event handler', 'scripts or event handlers') + ' removed.'] });
+    // Needs attention
+    if (S.bigFiles && S.bigFiles.length) {
+      groups.push({ cls: 'warn', label: 'Check', title: 'Pictures that print at full file size', why: 'The new eGuide PDF prints pictures at the size of the uploaded file, whatever size they are set to in the editor. Any file wider than ' + fmt(g.contentPx) + ' px runs off the page until the PDF template is fixed. Upload a smaller copy to fix it now.', lines: S.bigFiles.map((b) => 'Picture ' + b.n + ': the file is ' + fmt(b.w) + ' px wide.') });
+    }
+    if (S.localImages) {
+      const names = [...new Set(S.localNames)];
+      groups.push({ cls: 'warn', label: 'Check', title: 'Pictures that point to someone’s computer', why: 'These will show as broken in the eGuide. Upload the pictures again in the editor.', lines: names.slice(0, 5).concat(names.length > 5 ? ['and ' + (names.length - 5) + ' more'] : []) });
+    }
+    if (mA && Math.max(mA.overR, mA.overL) > 1) {
+      groups.push({ cls: 'bad', label: 'Check', title: 'Something is still too wide', why: 'It reaches ' + mm(Math.max(mA.overR, mA.overL)) + ' past the margin. Open "Compare on an A4 page" below to see it outlined in red, then shorten or resize it in the editor.', lines: [] });
+    }
+    return groups;
+  }
+
+  function renderResult() {
+    const statusEl = $('#status'), icon = $('#status-icon'), title = $('#status-title'), sub = $('#status-sub'), list = $('#groups');
+    list.replaceChildren();
+    if (!last) {
+      statusEl.className = 'status'; icon.innerHTML = ICON_IDLE;
+      title.textContent = 'Paste a section to check it'; sub.textContent = 'The result shows here.';
+      $('#btn-copy').disabled = true; $('#kept').hidden = true; return;
+    }
+    const groups = buildGroups(last.res.S, last.mA, geo);
+    const fixed = groups.filter((g) => g.label === 'Fixed').length;
+    const checks = groups.filter((g) => g.label === 'Check').length;
+    if (!fixed && !checks) {
+      statusEl.className = 'status ok'; icon.innerHTML = ICON_OK;
+      title.textContent = 'No problems found';
+      sub.textContent = 'This section should save, print and fit the PDF page as it is.';
+    } else if (checks) {
+      statusEl.className = 'status warn'; icon.innerHTML = ICON_WARN;
+      title.textContent = (fixed ? 'Fixed ' + plural(fixed, 'problem') + '. ' : '') + plural(checks, 'thing needs', 'things need') + ' you';
+      sub.textContent = 'Copy the cleaned HTML back, then deal with the items marked Check.';
+    } else {
+      statusEl.className = 'status ok'; icon.innerHTML = ICON_OK;
+      title.textContent = 'Fixed ' + plural(fixed, 'problem');
+      sub.textContent = 'Copy the cleaned HTML and paste it back into the section’s Source view.';
+    }
+    for (const g of groups) {
+      const li = document.createElement('li'); li.className = 'group';
+      const pill = document.createElement('span'); setPill(pill, g.cls, g.label);
+      const body = document.createElement('div');
+      const b = document.createElement('b'); b.textContent = g.title;
+      const why = document.createElement('span'); why.className = 'why'; why.textContent = g.why;
+      body.append(b, why);
+      if (g.lines.length) { const ul = document.createElement('ul'); for (const t of g.lines) { const x = document.createElement('li'); x.textContent = t; ul.append(x); } body.append(ul); }
+      li.append(pill, body); list.append(li);
+    }
+    $('#kept').hidden = !(fixed || checks);
+    $('#btn-copy').disabled = !(fixed || checks);
+    if (!fixed && !checks) $('#btn-copy').disabled = true;
+  }
+
+  function updateSummaries() {
+    geo = geometry();
+    const pg = geo.page.name + ', ' + (Math.round(geo.marginMm * 10) / 10) + ' mm margins, ' + mm(geo.contentPx) + ' (' + fmt(geo.contentPx) + ' px) for content';
+    $('#settings-sum').textContent = pg;
+    const line = $('#page-line'); line.replaceChildren();
+    line.append('Checked against ' + geo.page.name + ' with ' + (Math.round(geo.marginMm * 10) / 10) + ' mm margins. ');
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn-link'; btn.textContent = 'Change';
+    btn.addEventListener('click', () => { const d = $('#d-settings'); d.open = true; d.scrollIntoView({ behavior: 'smooth', block: 'start' }); $('#page-size').focus({ preventScroll: true }); });
+    line.append(btn);
+  }
+
+  function highlight(src) {
+    const esc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (src.length > 400000) return esc(src);
+    let out = '', i = 0, m; const re = /<\/?[a-zA-Z][^>]*>/g;
+    while ((m = re.exec(src))) {
+      out += esc(src.slice(i, m.index));
+      const mm2 = m[0].match(/^<(\/?)([a-zA-Z][\w:-]*)([\s\S]*?)(\/?)>$/);
+      if (!mm2) out += esc(m[0]);
+      else {
+        const attrs = esc(mm2[3]).replace(/([^\s=]+)(=)("[^"]*"|'[^']*'|[^\s]+)?/g, (x, n, eq, v) => '<span class="a">' + n + '</span>' + eq + (v ? '<span class="v">' + v + '</span>' : ''));
+        out += '<span class="t">&lt;' + mm2[1] + mm2[2] + '</span>' + attrs + '<span class="t">' + mm2[4] + '&gt;</span>';
+      }
+      i = re.lastIndex;
+    }
+    return out + esc(src.slice(i));
+  }
+
+  function renderPreview() {
+    if (!previewEl.open || !last) return;
+    renderPane(pvBefore, last.before.bodyHTML, last.before.css, geo);
+    renderPane(pvAfter, last.res.bodyHTML, last.res.keptCss, geo);
+    requestAnimationFrame(() => {
+      for (const pv of [pvBefore, pvAfter]) {
+        const m = layoutPane(pv, geo);
+        const over = m ? Math.max(m.overR, m.overL) : 0;
+        if (over > 1) setPill(pv.pill, 'bad', mm(over) + ' past the margin'); else setPill(pv.pill, 'ok', 'Fits the page');
+      }
+    });
+  }
+
+  let measureTimer = 0;
+  function scheduleMeasure() { clearTimeout(measureTimer); measureTimer = setTimeout(measureAll, 80); }
+  function measureAll() {
+    if (!last) return;
+    const host = $('#measure'); host.style.width = geo.contentPx + 'px';
+    $('#m-before').style.width = $('#m-after').style.width = geo.contentPx + 'px';
+    last.mB = measureRoot(last.rootB, 1);
+    last.mA = measureRoot(last.rootA, 1);
+    const ob = Math.max(last.mB.overR, last.mB.overL), oa = Math.max(last.mA.overR, last.mA.overL);
+    $('#preview-sum').textContent = ob > 1 ? 'Before: ' + mm(ob) + ' past the margin. After: ' + (oa > 1 ? mm(oa) + ' past the margin' : 'fits') + '.' : 'Fits the page before and after.';
+    renderResult();
+  }
+
+  function run() {
+    updateSummaries();
+    const src = srcEl.value;
+    $('#sample-badge').hidden = !state.isSample;
+    $('#src-hint').textContent = state.isSample
+      ? 'This is an example section with common problems. Paste your own section to replace it.'
+      : 'Tip: you can also paste straight from Word, or drop an .html file on the box.';
+    if (!src.trim()) {
+      last = null; state.output = ''; outEl.textContent = 'Nothing yet.'; $('#code-sum').textContent = ''; $('#preview-sum').textContent = '';
+      renderResult(); return;
+    }
+    let res;
+    try { res = clean(src, geo.contentPx); }
+    catch (e) { last = null; renderResult(); $('#status-title').textContent = 'This HTML could not be read'; $('#status-sub').textContent = String(e && e.message || e); return; }
+    const before = beforeParts(src);
+    last = { res, before, mB: null, mA: null };
+    state.output = res.html;
+    outEl.innerHTML = highlight(res.html);
+    const inB = new Blob([src]).size, outB = new Blob([res.html]).size;
+    $('#code-sum').textContent = (inB / 1024).toFixed(1) + ' KB → ' + (outB / 1024).toFixed(1) + ' KB';
+    $('#m-before').style.width = $('#m-after').style.width = geo.contentPx + 'px';
+    last.rootB = fillShadow(mBefore, before.bodyHTML, before.css);
+    last.rootA = fillShadow(mAfter, res.bodyHTML, res.keptCss);
+    renderResult();
+    requestAnimationFrame(() => { measureAll(); renderPreview(); });
+  }
+  let runTimer = 0;
+  const runSoon = (ms = 250) => { clearTimeout(runTimer); runTimer = setTimeout(run, ms); };
+
+  let toastTimer = 0;
+  function toast(msg) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toastTimer); toastTimer = setTimeout(() => t.classList.remove('show'), 3200); }
+  $('#btn-copy').addEventListener('click', () => {
+    if (!state.output) return;
+    let p;
+    try { p = navigator.clipboard.writeText(state.output); } catch (e) { p = Promise.reject(e); }
+    p.then(() => toast('Copied. Paste it into the section’s Source view and save.'))
+      .catch(() => { const d = $('#d-code'); d.open = true; const r = document.createRange(); r.selectNodeContents(outEl); const s = getSelection(); s.removeAllRanges(); s.addRange(r); outEl.focus(); toast('Selected below. Press Ctrl+C (⌘C on Mac) to copy.'); });
+  });
+
+  // Input
+  srcEl.addEventListener('input', () => { state.isSample = false; state.fileName = ''; runSoon(); });
+  srcEl.addEventListener('focus', () => { if (state.isSample) srcEl.select(); });
+  srcEl.addEventListener('paste', (e) => {
+    const cd = e.clipboardData; if (!cd) return;
+    const html = cd.getData('text/html'), text = cd.getData('text/plain');
+    const replaceAll = state.isSample;
+    const source = !html || /<\/?[a-z][^>]*>/i.test(text) ? text : html;
+    e.preventDefault();
+    if (replaceAll) srcEl.value = source; else srcEl.setRangeText(source, srcEl.selectionStart, srcEl.selectionEnd, 'end');
+    state.isSample = false; state.fileName = '';
+    if (source === html && html !== text) toast('Pasted formatted text as HTML');
+    run();
+  });
+  async function readFile(f) {
+    const name = f.name || '';
+    if (/\.docx?$/i.test(name)) { toast('Word files can’t be read here. Copy from Word and paste instead.'); return; }
+    if (!/\.(html?|txt)$/i.test(name) && !/^text\//.test(f.type || '')) { toast('Open an .html, .htm or .txt file.'); return; }
+    const u8 = new Uint8Array(await f.arrayBuffer());
+    let enc = 'utf-8';
+    if (u8[0] === 0xFF && u8[1] === 0xFE) enc = 'utf-16le';
+    else if (u8[0] === 0xFE && u8[1] === 0xFF) enc = 'utf-16be';
+    else { const m = new TextDecoder('windows-1252').decode(u8.subarray(0, 4096)).match(/charset\s*=\s*["']?([\w-]+)/i); if (m) enc = m[1].toLowerCase(); }
+    let text; try { text = new TextDecoder(enc).decode(u8); } catch (e) { text = new TextDecoder('utf-8').decode(u8); }
+    srcEl.value = text; state.isSample = false; state.fileName = name; toast('Opened ' + name); run();
+  }
+  $('#btn-file').addEventListener('click', () => $('#file').click());
+  $('#file').addEventListener('change', (e) => { const f = e.target.files && e.target.files[0]; if (f) readFile(f).catch(() => toast('The file could not be read.')); e.target.value = ''; });
+  srcEl.addEventListener('dragover', (e) => { if (e.dataTransfer && [...e.dataTransfer.types].includes('Files')) { e.preventDefault(); srcEl.classList.add('drag'); } });
+  srcEl.addEventListener('dragleave', () => srcEl.classList.remove('drag'));
+  srcEl.addEventListener('drop', (e) => { srcEl.classList.remove('drag'); const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0]; if (f) { e.preventDefault(); readFile(f).catch(() => toast('The file could not be read.')); } });
+  $('#btn-clear').addEventListener('click', () => { srcEl.value = ''; state.isSample = false; state.fileName = ''; run(); srcEl.focus(); });
+
+  // Settings
+  const pageSel = $('#page-size'), marginIn = $('#margin');
+  pageSel.value = state.page; marginIn.value = state.margin;
+  pageSel.addEventListener('change', () => { state.page = pageSel.value; savePrefs(); run(); });
+  marginIn.addEventListener('input', () => { const v = parseFloat(marginIn.value); if (!Number.isFinite(v)) return; state.margin = Math.max(0, Math.min(50, v)); savePrefs(); runSoon(300); });
+
+  previewEl.addEventListener('toggle', () => { if (previewEl.open) renderPreview(); });
+  if ('ResizeObserver' in window) {
+    let lastW = 0;
+    new ResizeObserver((entries) => { const w = Math.round(entries[0].contentRect.width); if (w !== lastW) { lastW = w; if (previewEl.open && last) { pvBefore.scale = pvAfter.scale = 0; renderPreview(); } } }).observe($('.wrap'));
+  }
+
+  function flowSvg() {
+    const steps = ['Receive', 'Check', 'Store', 'Record'];
+    let g = '';
+    steps.forEach((s, i) => {
+      const x = 20 + i * 255;
+      g += '<rect x="' + x + '" y="100" width="215" height="100" rx="16" fill="#F3ECF9" stroke="#7030A0" stroke-width="3"/>' +
+        '<text x="' + (x + 107.5) + '" y="158" text-anchor="middle" font-family="Arial" font-size="24" fill="#3E2234">' + s + '</text>';
+      if (i < 3) g += '<path d="M' + (x + 222) + ' 150 h26 m-10 -9 l10 9 l-10 9" fill="none" stroke="#3E2234" stroke-width="3"/>';
+    });
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="300" viewBox="0 0 1040 300"><rect width="1040" height="300" fill="#FFFFFF"/><text x="20" y="60" font-family="Arial" font-size="26" font-weight="bold" fill="#3E2234">Medicines on the ward</text>' + g + '</svg>';
+    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+  }
+  window.eguideClean = clean;
+  srcEl.value = $('#sample-src').textContent.replace('{{FLOW_SVG}}', flowSvg()).trim();
+  state.isSample = true;
+  run();
+})();
+</script>
+
+</body></html>
