@@ -507,6 +507,51 @@ input[type="number"] { width: 90px; }
     }
   }
 
+  /* ---------- Readable line breaks in the result ----------
+     Each block (paragraph, heading, list, list item, table, row, cell) starts on its own indented line,
+     so the HTML is easy to read in the editor's Source view. Line breaks are only added between blocks
+     inside a container that holds nothing but blocks: there the browser ignores them, so the page looks
+     exactly the same. Text inside a paragraph or cell is never touched. */
+  const FORMAT_BLOCKS = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'ul', 'ol', 'li', 'table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'caption', 'colgroup', 'col', 'blockquote', 'figure', 'figcaption', 'section', 'article', 'header', 'footer', 'hr', 'style', 'dl', 'dt', 'dd']);
+  function formatHtml(html) {
+    try {
+      // Anything that shows spaces and line breaks as they are: leave the whole result unchanged.
+      if (/white-space\s*:\s*(pre|break-spaces)/i.test(html) || /<(pre|textarea)\b/i.test(html)) return html;
+      const tpl = document.createElement('template'); tpl.innerHTML = html;
+      const isBlock = (n) => n.nodeType === 1 && FORMAT_BLOCKS.has(n.localName) && !/display\s*:\s*(inline|contents)/i.test(n.getAttribute('style') || '');
+      const ignorable = (n) => (n.nodeType === 3 && !n.data.trim()) || n.nodeType === 8;
+      const openTag = (el) => { const s = el.cloneNode(false).outerHTML; const close = '</' + el.localName + '>'; return s.endsWith(close) ? s.slice(0, -close.length) : s; };
+      // Long lines of text with many styled pieces: break inside each piece's tag, between its name and
+      // its attributes (<span
+      //   style="...">). A line break there is not text, so nothing on the page changes.
+      const escText = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/ /g, '&nbsp;');
+      const VOID = /^(img|br|col|hr|wbr|input|source)$/;
+      const serInline = (n, pad) => {
+        if (n.nodeType === 3) return escText(n.data);
+        if (n.nodeType !== 1) return n.nodeType === 8 ? '<!--' + n.data + '-->' : '';
+        if (/^(script|style|svg|math|textarea|pre)$/.test(n.localName)) return n.outerHTML;
+        let open = openTag(n);
+        if (n.attributes.length) open = '<' + n.localName + '\n' + pad + open.slice(n.localName.length + 2);
+        return open + (VOID.test(n.localName) ? '' : [...n.childNodes].map((c) => serInline(c, pad)).join('') + '</' + n.localName + '>');
+      };
+      const ser = (el, depth) => {
+        const kids = [...el.childNodes];
+        const blocksOnly = el.localName !== 'style' && kids.some(isBlock) && kids.every((n) => isBlock(n) || ignorable(n));
+        if (!blocksOnly || kids.some((n) => n.nodeType === 8)) {
+          const whole = el.outerHTML;
+          if (whole.length <= 160 || el.localName === 'style' || VOID.test(el.localName) || !kids.some((n) => n.nodeType === 1 && n.attributes.length)) return whole;
+          return openTag(el) + kids.map((c) => serInline(c, '  '.repeat(depth + 2))).join('') + '</' + el.localName + '>';
+        }
+        const pad = '  '.repeat(depth + 1);
+        return openTag(el) + kids.filter(isBlock).map((k) => '\n' + pad + ser(k, depth + 1)).join('') + '\n' + '  '.repeat(depth) + '</' + el.localName + '>';
+      };
+      const top = [...tpl.content.childNodes];
+      // At the top, blocks go on their own lines; if text sits directly at the top level, change nothing.
+      if (!top.every((n) => isBlock(n) || ignorable(n)) || top.some((n) => n.nodeType === 8)) return html;
+      return top.filter(isBlock).map((k) => ser(k, 0)).join('\n');
+    } catch (e) { return html; }
+  }
+
   /* ---------- Broken quotes inside style="..." ----------
      Word and the editor can leave font names in double quotes inside a double-quoted style, e.g.
      style="font-family:"calibri",sans-serif;...". The browser then ends the style at the second quote
@@ -973,6 +1018,7 @@ input[type="number"] { width: 90px; }
     try { res = clean(src, geo.contentPx); }
     catch (e) { last = null; renderResult(); $('#status-title').textContent = 'This HTML could not be read'; $('#status-sub').textContent = String(e && e.message || e); return; }
     const before = beforeParts(src);
+    res.html = formatHtml(res.html);
     last = { res, before, mB: null, mA: null };
     state.output = res.html;
     outEl.innerHTML = highlight(res.html);
