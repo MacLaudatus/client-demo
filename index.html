@@ -824,6 +824,33 @@ input[type="number"] { width: 90px; }
       if (changed) writeStyle(el, d);
     }
   }
+  /* ---------- Fixed heights that make tables overlap (Redmine #33442) ----------
+     The editor saves a fixed height on the box around a table (<figure class="table">, or a Word <div>).
+     When the table inside is taller, for example on a narrow phone screen, it spills out of the box and
+     the content below is drawn on top of it. A minimum height looks the same when the table fits and
+     lets the box grow when it doesn't. Rows and cells are left alone: their height is already a minimum. */
+  const TABLE_PARTS = new Set(['table', 'thead', 'tbody', 'tfoot', 'tr', 'td', 'th', 'col', 'colgroup', 'caption']);
+  const NO_HEIGHT = /^(auto|none|inherit|initial|unset|revert)$/i;
+  function heights(body, S) {
+    for (const el of body.querySelectorAll('[style], [height]')) {
+      if (TABLE_PARTS.has(el.localName) || !el.querySelector('table')) continue;
+      // An old-style height="95" attribute is moved into the style first, then treated the same way.
+      if (el.hasAttribute('height')) {
+        const a = el.getAttribute('height').trim(); el.removeAttribute('height');
+        const d0 = getStyle(el);
+        if (a && !decl(d0, 'height')) { d0.push(['height', /^[\d.]+$/.test(a) ? a + 'px' : a]); writeStyle(el, d0); }
+      }
+      const d = getStyle(el); const h = decl(d, 'height'), mh = decl(d, 'max-height');
+      // A zero height hides what is inside on purpose, so it is kept.
+      const zero = (v) => /^0*\.?0+[a-z%]*$/i.test(v.replace(/\s*!\s*important/i, '').trim());
+      const fixH = h && !NO_HEIGHT.test(h.trim()) && !zero(h), fixMax = mh && !NO_HEIGHT.test(mh.trim()) && !zero(mh);
+      if (!fixH && !fixMax) continue;
+      const nd = d.filter(([p]) => p !== 'height' && p !== 'max-height' && !(fixH && p === 'min-height'));
+      // A percentage height means nothing here (the page has no set height), so it is simply dropped.
+      if (fixH && !/%/.test(h)) nd.push(['min-height', h.replace(/\s*!\s*important/i, '').trim()]);
+      writeStyle(el, nd); add(S, 'fixedHeights');
+    }
+  }
   function wrapLong(doc, body, contentPx, S) {
     const tw = doc.createTreeWalker(body, NodeFilter.SHOW_TEXT); const blocks = new Set();
     const longest = Math.floor(contentPx / 9);
@@ -870,6 +897,7 @@ input[type="number"] { width: 90px; }
     pdfCss(doc, body, S);
     autoColumns(body, contentPx, keptCss, S);
     fit(doc, body, contentPx, S);
+    heights(body, S);
     wrapLong(doc, body, contentPx, S);
     findLocalImages(body, S);
     tidy(doc, body, S);
@@ -990,6 +1018,8 @@ input[type="number"] { width: 90px; }
       if (S.phoneWrap) ph.push(plural(S.phoneWrap, 'table') + ' can now break long words onto the next line when a column is too narrow, instead of running off the screen.');
       groups.push({ cls: 'ok', label: 'Fixed', title: 'Tables cut off on a phone', why: 'The eGuide app shows sections on a screen much narrower than the A4 page.', lines: ph });
     }
+    // 1c. Tables overlapping the content below
+    if (S.fixedHeights) groups.push({ cls: 'ok', label: 'Fixed', title: 'Tables overlap the text below', why: 'The box around a table had a fixed height. When the table is taller than the box (often on a phone), it spills out and the next table or paragraph is drawn on top of it.', lines: [plural(S.fixedHeights, 'table box', 'table boxes') + ' had a fixed height. It is now a minimum height, so the box grows to fit its table and looks the same when the table already fits.'] });
     // 2. PDF won't generate
     const css = [];
     if (S.important) css.push(plural(S.important, '"!important" flag') + ' removed.');
